@@ -431,6 +431,9 @@ class _World:
         """Pick member accounts (by bank plan) and give mules their traits: cohorts, shared devices."""
         rng = self.rng
         mule_income = [0.35, 0.35, 0.2, 0.08, 0.02]
+        # a few honest people use the same throwaway mail providers rings like
+        rare = rng.random(self.N) < 0.01
+        self.email[rare] = rng.choice(np.array(RARE_EMAIL_PATTERNS, dtype=object), size=rare.sum())
         for s in self.rings:
             k, evs = s["size"], s["evasions"]
             if "two_banks" in evs:
@@ -466,7 +469,7 @@ class _World:
     def _cohort(self, idx: np.ndarray, around_s: int) -> None:
         """Open `idx` within 14 days of each other at one branch/agent per bank, before `around_s`."""
         rng = self.rng
-        start = around_s - int(rng.integers(12, 60)) * DAY
+        start = around_s - int(rng.integers(21, 70)) * DAY
         for b in BANKS:
             sel = idx[self.bank[idx] == b]
             if len(sel) == 0:
