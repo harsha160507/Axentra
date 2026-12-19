@@ -163,10 +163,18 @@ def summary_text(result: ScoreResult, tables: dict, acc_scores: pd.DataFrame, re
     lines += ["## Reason codes", "",
               f"- Accounts at freeze or above: {len(flagged):,}; with 3-6 codes: "
               f"{int(n_codes.between(3, 6).sum()):,}",
-              "- Codes fired (accounts): " + ", ".join(
-                  f"`{c}` {n}" for c, n in reasons.code.value_counts().items()), ""]
+              "- Codes listed / fired at the B4.1 threshold (accounts): " + ", ".join(
+                  f"`{c}` {n} / {int(reasons.fired[reasons.code == c].sum())}"
+                  for c, n in reasons.code.value_counts().items()),
+              f"- Flagged accounts with >= 3 codes fired at threshold: "
+              f"{int((reasons[reasons.fired].groupby('account_id').size() >= 3).sum()):,}; the rest are "
+              "filled to 3 with the strongest rules below threshold (marked)", ""]
     if len(flagged):
-        top = flagged.sort_values("p_mule", ascending=False).iloc[0]
+        # highest score; among ties, the one with the most codes fired at threshold
+        n_fired = reasons[reasons.fired].groupby("account_id").size()
+        cand = flagged.assign(n_fired=flagged.account_id.map(n_fired).fillna(0).to_numpy())
+        cand = cand[cand.p_mule >= cand.p_mule.max() - 1e-3]
+        top = cand.sort_values(["n_fired", "p_mule"], ascending=False).iloc[0]
         acc = top.account_id
         lines += [f"## Top flag: {acc} (bank {accounts.set_index('account_id').bank[acc]}, "
                   f"p_mule {top.p_mule:.3f}, {top.band}, strongest day {pd.Timestamp(top.scoring_date).date()})", "",
