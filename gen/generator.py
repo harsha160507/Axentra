@@ -787,6 +787,120 @@ class _World:
                     "bank_transfer", d)
 
 
+    def ring_flows(self) -> None:
+        by_ring = {rid: g for rid, g in self.victims.groupby("ring_id", sort=True)}
+        for s in self.rings:
+            ring_flow(self, s, self.ids[s["members"]], by_ring[s["ring_id"]], self.rng, self.tx)
+
+    def everyday_spend(self) -> None:
+        """Shops, cards, friends, cash, bills, wallets, crypto. Sized so the whole world averages
+        `txns_per_account_month` (most people 3-15 a month; merchants and payroll many more)."""
+        rng, cfg = self.rng, self.cfg
+        ind = self.individuals()
+        n = len(ind)
+        base = rng.gamma(2.0, 1.0, n) * (0.6 + 0.15 * self.income[ind])
+        base[self.ring_of[ind] >= 0] *= 0.8
+        base[self.arch[ind] == "slow_saver"] *= 0.5
+        active = np.zeros(n)
+        for m in range(self.months):
+            a0, a1 = self.mb[m], self.mb[m + 1]
+            lo = np.maximum(a0, self.open_s[ind] + DAY)
+            active += np.clip((a1 - lo) / (a1 - a0), 0, 1)
+        target = self.N * self.months * float(cfg["txns_per_account_month"])
+        weeks = self.T / (7 * DAY)
+        reserve = len(self.merchants) * weeks * 1.9          # merchant settlements added afterwards
+        left = max(0.0, target - self.tx.count() - reserve)
+        lam = base * left / max(1e-9, (base * active).sum())
+        a_pos, t = self.events(np.arange(n), lam)
+        a = ind[a_pos]
+        m = len(a)
+        kinds = np.array(["qr", "card", "p2p", "atm", "bill", "wallet", "crypto", "ext"], dtype=object)
+        k = rng.choice(kinds, m, p=[0.30, 0.12, 0.22, 0.12, 0.10, 0.07, 0.03, 0.04])
+        k[(k == "wallet") & ~self.wallet_user[a]] = "qr"
+        k[(k == "crypto") & ~self.crypto_user[a]] = "p2p"
+        per = self.monthly_income(a) * 0.8 / np.maximum(lam[a_pos], 1.0)
+        amt = per * rng.lognormal(-0.3, 0.8, m)
+        amt = np.where(np.isin(k, ["qr", "card"]), amt * 0.5, amt)
+        amt = np.clip(np.round(amt, 0), 10, 400_000)
+
+        # favourite shops (repeat customers, mostly retail) and friends
+        n_ret = len(self.merch_retail)
+        fav = np.where(rng.random((self.N, 3)) < 0.6,
+                       self.merch_retail[rng.integers(0, n_ret, (self.N, 3))],
+                       self.merchants[rng.integers(0, len(self.merchants), (self.N, 3))])
+        honest = self.honest_individuals()
+        friends = honest[rng.integers(0, len(honest), (self.N, 3))]
+        slot = rng.integers(0, 3, m)
+
+        dst = np.empty(m, dtype=object)
+        ch = np.empty(m, dtype=object)
+        et = np.empty(m, dtype=object)
+        ref = np.empty(m, dtype=object)
+        sel = k == "qr"
+        shop = np.where(rng.random(m) < 0.7, fav[a, slot], self.merchants[rng.integers(0, len(self.merchants), m)])
+        dst[sel] = self.ids[shop[sel]]
+        fake = sel & (rng.random(m) < 0.02)                  # fake shops take a few honest payments too
+        dst[fake] = self.colluding[rng.integers(0, len(self.colluding), fake.sum())]
+        ch[sel], et[sel] = "QR", "merchant_qr"
+        ref[sel] = dst[sel]
+        sel = k == "card"
+        dst[sel] = self.ids[np.where(rng.random(sel.sum()) < 0.5, fav[a[sel], slot[sel]],
+                                     self.merchants[rng.integers(0, len(self.merchants), sel.sum())])]
+        ch[sel], et[sel] = "CARD", "merchant_qr"
+        ref[sel] = dst[sel]
+        sel = k == "p2p"
+        fr = friends[a[sel], slot[sel]]
+        fr = np.where(fr == a[sel], honest[rng.integers(0, len(honest), sel.sum())], fr)
+        dst[sel] = self.ids[fr]
+        ch[sel], et[sel] = _upi_or_imps(amt[sel], rng), "bank_transfer"
+        ref[sel] = dst[sel]
+        sel = k == "atm"
+        amt[sel] = np.maximum(500, np.round(amt[sel] * 3 / 500) * 500)
+        dst[sel] = self.atms[self.home_atm[a[sel], rng.integers(0, 2, sel.sum())]]
+        ch[sel], et[sel] = "ATM", "cash"
+        ref[sel] = dst[sel]
+        sel = k == "bill"
+        dst[sel] = self.billers[rng.integers(0, len(self.billers), sel.sum())]
+        ch[sel], et[sel] = np.where(rng.random(sel.sum()) < 0.7, "UPI", "NEFT"), "bank_transfer"
+        ref[sel] = dst[sel]
+        sel = k == "wallet"
+        ref[sel] = self.wallet_id[a[sel]]
+        dst[sel] = np.array([r.split("-")[0] for r in ref[sel]], dtype=object)
+        ch[sel], et[sel] = "WALLET", "wallet"
+        sel = k == "crypto"
+        ref[sel] = self.crypto_ref[a[sel]]
+        dst[sel] = np.array([r.split("-")[0] for r in ref[sel]], dtype=object)
+        ch[sel], et[sel] = "CRYPTO", "crypto"
+        sel = k == "ext"
+        dst[sel] = self.ext_people[rng.integers(0, len(self.ext_people), sel.sum())]
+        ch[sel], et[sel] = "IMPS", "bank_transfer"
+        ref[sel] = dst[sel]
+        self.tx.emit(self.ids[a], dst, t, amt, ch, et, ref)
+
+    def merchant_settlements(self) -> None:
+        """Each week a shop pays its suppliers and moves part of the takings to its owner."""
+        rng = self.rng
+        df = self.tx.frame()
+        is_m = np.zeros(self.N, dtype=bool)
+        is_m[self.merchants] = True
+        dst_idx = df.dst.map(self.idx)
+        ok = dst_idx.notna().to_numpy().copy()
+        ok[ok] = is_m[dst_idx[ok].astype(np.int64).to_numpy()]
+        g = pd.DataFrame({"m": dst_idx[ok].astype(np.int64).to_numpy(), "w": df.ts.to_numpy()[ok] // (7 * DAY),
+                          "amt": df.amount.to_numpy()[ok]}).groupby(["m", "w"], sort=True).amt.sum().reset_index()
+        m, w, tot = g.m.to_numpy(), g.w.to_numpy(), g.amt.to_numpy()
+        t = w * 7 * DAY + 7 * DAY + rng.integers(10 * HOUR, 19 * HOUR, len(g))
+        keep = t < self.T
+        sup = self.ext_suppliers[(m * 7919) % len(self.ext_suppliers)]       # each shop has its own supplier
+        self.tx.emit(self.ids[m[keep]], sup[keep], t[keep], np.round(tot[keep] * rng.uniform(0.5, 0.7, keep.sum()), 0),
+                     "NEFT", "bank_transfer", sup[keep])
+        owner = self.ext_people[(m * 104729) % len(self.ext_people)]
+        t2 = t + rng.integers(HOUR, 6 * HOUR, len(g))
+        keep = t2 < self.T
+        amt = np.round(tot[keep] * rng.uniform(0.15, 0.3, keep.sum()), 0)
+        self.tx.emit(self.ids[m[keep]], owner[keep], t2[keep], amt, _upi_or_imps(amt, rng), "bank_transfer", owner[keep])
+
+
 EVASIONS_ORDER = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
 RARE_EMAIL_PATTERNS = ("first####@protonmail", "rand######@tempmail", "name.####@yandex", "xx#####@mailfence")
 
