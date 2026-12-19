@@ -69,10 +69,29 @@ def test_transaction_volume_and_enums(small_world, small_cfg):
     assert ((tx.src_bank != tx.dst_bank) & tx.src_bank.isin(["A", "B"]) & tx.dst_bank.isin(["A", "B"])).any()
 
 
-def test_lookalikes_exist(small_world, small_cfg):
-    counts = small_world["accounts"].archetype.value_counts()
+def _lookalike_shortfalls(acc, la):
+    """B1.3: each lookalike has at least `min_accounts` accounts OR `min_entities` entities.
+
+    Payroll employers and aggregators are one entity per account; households share a home IP and
+    device-sharing groups one phone (both first in the list); merchant cliques must meet the account
+    rule (their grouping is not in the tables)."""
+    grouped = {"household": lambda d: d.ip_prefixes.str[0], "device_sharing": lambda d: d.device_ids.str[0]}
+    short = []
     for arch in G.LOOKALIKE_ARCHETYPES:
-        assert counts.get(arch, 0) >= small_cfg["lookalikes"]["min_entities"], arch
+        d = acc[acc.archetype == arch]
+        if arch in grouped:
+            entities = grouped[arch](d).nunique()
+        elif arch == "merchant_clique":
+            entities = 0
+        else:
+            entities = len(d)
+        if not (len(d) >= la["min_accounts"] or entities >= la["min_entities"]):
+            short.append((arch, len(d), entities))
+    return short
+
+
+def test_lookalikes_exist(small_world, small_cfg):
+    assert not _lookalike_shortfalls(small_world["accounts"], small_cfg["lookalikes"])
 
 
 def test_deterministic(small_cfg):
@@ -135,9 +154,7 @@ def test_full_every_attacker_cell_has_30_rings(full_world):
 
 @pytest.mark.full
 def test_full_lookalikes_meet_minimum(full_world, full_cfg):
-    counts = full_world["accounts"].archetype.value_counts()
-    for arch in G.LOOKALIKE_ARCHETYPES:
-        assert counts.get(arch, 0) >= full_cfg["lookalikes"]["min_entities"], arch
+    assert not _lookalike_shortfalls(full_world["accounts"], full_cfg["lookalikes"])
 
 
 @pytest.mark.full
