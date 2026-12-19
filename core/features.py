@@ -37,7 +37,7 @@ AGE_BUCKETS = ("<90d", "90d-1y", "1-3y", "3y+")
 PEER_KEYS = ("bank", "type", "income_band", "age_bucket")
 
 # Ground truth must never become a feature.
-FORBIDDEN_COLUMNS = ("is_mule", "ring_id", "archetype")
+FORBIDDEN_COLUMNS = ("is_mule", "ring_id", "archetype", "mule_kind")
 
 # Extra columns kept next to the model features (raw values the reason codes and later phases
 # read). The model only ever sees `feature_columns()`.
