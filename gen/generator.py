@@ -280,6 +280,7 @@ DAY = 86_400
 HOUR = 3_600
 FULL_ACCOUNTS = 40_000          # lookalike plan below is written for the full scale
 SLOW_LEVELS = ("days", "weeks", "months")
+OPEN_DATE_DROP_ALLOWANCE = 1.026
 SPLIT_TRACES = ("victims", "exits", "devices", "onboarding", "timing")
 EMAIL_PATTERNS = (
     "first.last@gmail", "firstlast##@gmail", "first_last@yahoo", "first.l@outlook",
@@ -991,7 +992,9 @@ class _World:
             a0, a1 = self.mb[m], self.mb[m + 1]
             lo = np.maximum(a0, self.open_s[ind] + DAY)
             active += np.clip((a1 - lo) / (a1 - a0), 0, 1)
-        target = self.N * self.months * float(cfg["txns_per_account_month"])
+        # about 2.5% of drawn honest payments touch an account before it opened and are dropped
+        # when the tables are assembled; draw that much more so the kept volume hits the target
+        target = self.N * self.months * float(cfg["txns_per_account_month"]) * OPEN_DATE_DROP_ALLOWANCE
         weeks = self.T / (7 * DAY)
         reserve = len(self.merchants) * weeks * 1.9          # merchant settlements added afterwards
         left = max(0.0, target - self.tx.count() - reserve)
