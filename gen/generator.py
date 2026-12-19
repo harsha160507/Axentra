@@ -96,14 +96,177 @@ def read_tables(in_dir: Path = DATA_DIR) -> dict:
     return out
 
 
+SUMMARY_PATH = ROOT / "results" / "p1_data_summary.md"
+
+
 def main(scale: str = "full") -> None:
     import time
+    cfg = load_config(scale)
     t0 = time.perf_counter()
-    tables = generate(load_config(scale))
+    tables = generate(cfg)
     runtime = time.perf_counter() - t0
     write_tables(tables)
     print(f"[data] {scale}: {len(tables['accounts']):,} accounts, {len(tables['transactions']):,} transactions, "
           f"{len(tables['rings'])} rings in {runtime:.0f}s")
+    text = data_summary(tables, cfg, runtime)
+    SUMMARY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SUMMARY_PATH.write_text(text, encoding="utf-8")
+    print(f"[data] wrote {SUMMARY_PATH.relative_to(ROOT)}")
+
+
+def _md(df: pd.DataFrame) -> str:
+    cols = [str(c) for c in df.columns]
+    lines = ["| " + " | ".join(cols) + " |", "|" + "|".join("---" for _ in cols) + "|"]
+    for row in df.itertuples(index=False):
+        lines.append("| " + " | ".join(f"{v:,.2f}" if isinstance(v, float) else
+                                       (f"{v:,}" if isinstance(v, (int, np.integer)) and not isinstance(v, bool) else str(v))
+                                       for v in row) + " |")
+    return "\n".join(lines)
+
+
+def data_summary(tables: dict, cfg: dict, runtime_s: float) -> str:
+    """Markdown report for the P1 gate: counts vs B1.1, rings per bucket/evasion, volume, baseline."""
+    from eval.baseline import TOO_EASY_AUC, baseline_auc, baseline_features
+    acc, tx, rings, vic = (tables[t] for t in TABLES)
+    months = int(cfg["months"])
+    n_acc, n_tx = len(acc), len(tx)
+    full = load_config("full")
+    exp_mules = "about 2,380"
+    q = tx.dst_bank.eq("external")
+    rows = [
+        ("Bank A accounts", f"{full['banks']['A']:,}", f"{(acc.bank == 'A').sum():,}"),
+        ("Bank B accounts", f"{full['banks']['B']:,}", f"{(acc.bank == 'B').sum():,}"),
+        ("Accounts", "40,000", f"{n_acc:,}"),
+        ("Period", "6 months", f"{months} months ({tx.ts.min():%Y-%m-%d} to {tx.ts.max():%Y-%m-%d})"),
+        ("Transactions", "about 2.4M", f"{n_tx:,}"),
+        ("Transactions per account per month", "about 10", f"{n_tx / n_acc / months:.2f}"),
+        ("Planted rings", "264", f"{len(rings)}"),
+        ("Rings of size 3-5", "130", f"{(rings.bucket == 'small').sum()}"),
+        ("Rings of size 6-20", "130", f"{(rings.bucket == 'medium').sum()}"),
+        ("Rings of size 50-100", "4", f"{(rings.bucket == 'large').sum()}"),
+        ("Mule accounts", exp_mules, f"{int(acc.is_mule.sum()):,}"),
+        ("Legitimate accounts", "about 37,600", f"{int((~acc.is_mule).sum()):,}"),
+        ("Legit merchants (QR)", f"{full['merchants']['legit']:,}", f"{int((acc.type == 'merchant').sum()):,}"),
+        ("Colluding / fake merchants", f"{full['merchants']['colluding']}",
+         f"{tx.loc[tx.channel.eq('QR') & q, 'dst_account'].nunique()}"),
+        ("ATM locations", f"{full['exits']['atm_locations']}", f"{tx.loc[tx.channel == 'ATM', 'dst_account'].nunique()}"),
+        ("Crypto exchanges", f"{full['exits']['crypto_exchanges']}", f"{tx.loc[tx.channel == 'CRYPTO', 'dst_account'].nunique()}"),
+        ("Crypto deposit references", "many per exchange", f"{tx.loc[tx.channel == 'CRYPTO', 'exit_ref'].nunique():,}"),
+        ("Wallets", f"{full['exits']['wallets']}", f"{tx.loc[tx.channel == 'WALLET', 'dst_account'].nunique()}"),
+        ("Victims", "-", f"{len(vic):,} ({int(vic.still_paying.sum()):,} still paying at the end)"),
+        ("Seed", "fixed", f"{cfg['seed']}"),
+    ]
+    counts = pd.DataFrame(rows, columns=["Quantity", "B1.1", "Generated"])
+
+    # rings per bucket x evasion
+    ev_names = ["(none)", *EVASIONS_ORDER]
+    grid = []
+    for b, label in (("small", "3-5"), ("medium", "6-20"), ("large", "50-100")):
+        r = rings[rings.bucket == b]
+        row = {"bucket": label, "rings": len(r)}
+        for e in ev_names:
+            row[e] = int(r.evasions.map(lambda x: len(x) == 0).sum()) if e == "(none)" else \
+                int(r.evasions.map(lambda x, e=e: e in list(x)).sum())
+        row["trading_wash"] = int((r.archetype == "trading_wash").sum())
+        row["held_out"] = int(r.held_out.sum())
+        grid.append(row)
+    tot = {"bucket": "all", **{k: sum(g[k] for g in grid) for k in grid[0] if k != "bucket"}}
+    grid = pd.DataFrame(grid + [tot])
+    slow = rings[rings.evasions.map(lambda x: "slow" in list(x))].slow_level.value_counts()
+    arch = rings.archetype.value_counts().rename_axis("archetype").reset_index(name="rings")
+    intro = rings.groupby("month_introduced").agg(rings=("ring_id", "size"), held_out=("held_out", "sum")).reset_index()
+    intro["held_out"] = intro.held_out.astype(int)
+
+    # rules
+    def min_size(ev):
+        r = rings[rings.evasions.map(lambda x: ev in list(x))]
+        return int(r["size"].min()) if len(r) else None
+    ho = rings[rings.held_out]
+    rules = pd.DataFrame([
+        *[(f"`{ev}` only on rings of size >= {n}", f"smallest ring with it: {min_size(ev)}",
+           "PASS" if (min_size(ev) or n) >= n else "FAIL")
+          for ev, n in cfg["evasions"]["min_ring_size"].items()],
+        ("Held-out rings (`trading_wash`, `split_clean`) only from month 5",
+         f"{len(ho)} rings, earliest month {int(ho.month_introduced.min()) if len(ho) else '-'}",
+         "PASS" if (ho.month_introduced >= cfg["held_out"]["from_month"]).all() else "FAIL"),
+        ("`is_mule` exactly the ring members", f"{int(acc.is_mule.sum()):,} mules = sum of ring sizes {int(rings['size'].sum()):,}",
+         "PASS" if int(acc.is_mule.sum()) == int(rings["size"].sum()) else "FAIL"),
+    ], columns=["Rule", "Observed", "Check"])
+
+    # volume per month and per archetype
+    mon = ((tx.ts.dt.year - tx.ts.min().year) * 12 + tx.ts.dt.month - tx.ts.min().month + 1)
+    per_month = mon.value_counts().sort_index().rename_axis("month").reset_index(name="transactions")
+    per_month["per account"] = (per_month.transactions / n_acc).round(2)
+    side = pd.concat([tx.src_account, tx.dst_account[tx.dst_bank != "external"]], ignore_index=True)
+    per_acc = side.value_counts().reindex(acc.account_id).fillna(0) / months
+    by_arch = (pd.DataFrame({"archetype": np.where(acc.is_mule, "mule (all ring archetypes)", acc.archetype),
+                             "n": per_acc.to_numpy()})
+               .groupby("archetype").n.agg(accounts="size", median="median", mean="mean").round(1).reset_index()
+               .sort_values("accounts", ascending=False))
+    reg = per_acc[(acc.archetype == "regular").to_numpy()]
+    share_3_15 = float(((reg >= 3) & (reg <= 15)).mean())
+
+    # matching rule: degree, volume and channel mix, months 1-4, mules of started rings vs lookalikes
+    train = tuple(cfg["split"]["train_months"])
+    feats = baseline_features(tables, train).set_index("account_id")
+    started = acc.ring_id.map(rings.set_index("ring_id").first_inflow_ts) < (pd.Timestamp(cfg["start_date"]) + pd.DateOffset(months=len(train)))
+    grp = np.where(acc.is_mule & started.fillna(False), "mule (ring active by month 4)",
+                   np.where(acc.is_mule, "mule (ring not started)", acc.archetype))
+    feats["group"] = pd.Series(grp, index=acc.account_id.to_numpy()).reindex(feats.index)
+    feats["exit_share"] = feats[["share_ATM", "share_CRYPTO", "share_WALLET"]].sum(axis=1)
+    match = feats.groupby("group").agg(
+        accounts=("in_degree", "size"), in_degree=("in_degree", "median"), out_degree=("out_degree", "median"),
+        total_in=("total_in", "median"), total_out=("total_out", "median"),
+        share_UPI=("share_UPI", "mean"), share_QR=("share_QR", "mean"), cash_crypto_wallet=("exit_share", "mean"),
+    ).reset_index().sort_values("total_in", ascending=False)
+    for c in ("in_degree", "out_degree", "total_in", "total_out"):
+        match[c] = match[c].round(0).astype(int)
+    for c in ("share_UPI", "share_QR", "cash_crypto_wallet"):
+        match[c] = match[c].round(2)
+
+    auc = baseline_auc(tables, months=train)
+    verdict = "PASS" if auc < TOO_EASY_AUC else "FAIL (generator too easy: make lookalikes harder)"
+
+    look = acc[acc.archetype.isin(LOOKALIKE_ARCHETYPES)].archetype.value_counts().reindex(LOOKALIKE_ARCHETYPES).fillna(0)
+    look = look.astype(int).rename_axis("lookalike").reset_index(name="accounts")
+    look["minimum"] = f"{cfg['lookalikes']['min_accounts']} accounts or {cfg['lookalikes']['min_entities']} entities"
+
+    out = [
+        f"# P1 data summary ({cfg['scale']} scale)",
+        "",
+        f"Generated by `python tasks.py data` in **{runtime_s:.0f} s** (seed {cfg['seed']}). "
+        f"{n_acc:,} accounts, {n_tx:,} transactions ({n_tx / n_acc / months:.2f} per account per month), "
+        f"{len(rings)} rings with {int(acc.is_mule.sum()):,} mule accounts, {len(vic):,} victims.",
+        "",
+        f"**Baseline AUC (months {train[0]}-{train[-1]}): {auc:.3f}** (must be < {TOO_EASY_AUC}): **{verdict}**.",
+        "",
+        "## Counts vs B1.1", "", _md(counts), "",
+        "## Rings per size bucket and evasion", "",
+        "A ring can carry several evasions, so a row's evasion counts may add to more than its rings.", "",
+        _md(grid), "",
+        "Slow rings by delay level: " + ", ".join(f"{k} {v}" for k, v in slow.items()) + ".", "",
+        _md(arch), "",
+        "Rings introduced per month (held-out rings only from month 5):", "", _md(intro), "",
+        "## Evasion and held-out rules", "", _md(rules), "",
+        "## Transactions per account per month", "",
+        f"Overall **{n_tx / n_acc / months:.2f}** (target about {cfg['txns_per_account_month']}). "
+        f"{share_3_15:.0%} of regular accounts are between 3 and 15 a month (either side of a transaction counts for "
+        "internal accounts, so the per-archetype figures add up to more than the overall rate).", "",
+        _md(per_month), "", _md(by_arch), "",
+        "## Legit lookalikes (B1.3)", "", _md(look), "",
+        "## Matching rule: degree, volume and channel mix (months 1-4)", "",
+        "Medians of degree and volume (INR), mean channel shares, per group. Mules overlap the lookalikes, so the "
+        "baseline below cannot separate them cleanly; only relational and behavioural signals can.", "",
+        _md(match), "",
+        "## Baseline (B8.4)", "",
+        f"Logistic regression (standardised; log1p on degrees and volumes) on {len(feats.columns) - 2} features: "
+        "in/out degree, total in/out, share of each of the 8 channels. 5-fold stratified cross-validation on "
+        f"months {train[0]}-{train[-1]}. Mules of rings whose first inflow is after month {train[-1]} are left out "
+        "(no one can detect a ring before it exists; including them would flatter the check).", "",
+        f"- ROC AUC: **{auc:.3f}**; threshold {TOO_EASY_AUC}: **{verdict}**",
+        "",
+    ]
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------------------------------
