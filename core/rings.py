@@ -121,13 +121,19 @@ def grow_regions(nodes, money, links, use_links: bool = True) -> list[set[str]]:
 
 def _graph_edges(members: set, money, links, use_links: bool) -> pd.DataFrame:
     """Undirected weighted edges among `members`: money weight = amount share (the larger of the two
-    ends' shares), link weight = combined link strength."""
+    ends' shares), link weight = combined link strength.
+
+    Only the edges growth can follow go in: money edges with share >= 5% and strong links. The
+    union holds thousands of accounts, and hundreds of thousands of weak links plus everyday small
+    payments would otherwise glue separate rings into blobs (modularity's resolution limit)."""
     flow = account_flow(money)
     pairs = _pair_amounts(money, members)
     share = np.maximum(pairs.amount / pairs.a.map(flow).to_numpy(), pairs.amount / pairs.b.map(flow).to_numpy())
-    edges = [pd.DataFrame({"a": pairs.a, "b": pairs.b, "w": share.to_numpy()})]
+    keep = share.to_numpy() >= MONEY_EDGE_MIN_SHARE
+    edges = [pd.DataFrame({"a": pairs.a[keep], "b": pairs.b[keep], "w": share.to_numpy()[keep]})]
     if use_links:
         st = _strengths(links, members)
+        st = st[st.strength >= STRONG_LINK]
         if len(st):
             edges.append(pd.DataFrame({"a": st.a.to_numpy(), "b": st.b.to_numpy(), "w": st.strength.to_numpy()}))
     e = pd.concat(edges, ignore_index=True)
@@ -238,5 +244,174 @@ def ring_stats(rings, nodes, money, transactions, links=None):
     return pd.DataFrame(rows, columns=list(RING_STATS_COLUMNS))
 
 
+# --------------------------------------------------------------------------------------------
+# pipeline step
+
+
+def node_table(acc_scores: pd.DataFrame, accounts: pd.DataFrame, features: pd.DataFrame | None = None,
+               passports=None) -> pd.DataFrame:
+    """Growth nodes: one row per account at its strongest test-month day (account_id, p_mule, band,
+    bank, steady_history, payroll_regular, is_passport_merchant). The counter-evidence flags come from
+    the features of that same day; the passport is neutral (False) until P4."""
+    nodes = acc_scores[["account_id", "scoring_date", "p_mule", "band"]].merge(
+        accounts[["account_id", "bank"]], on="account_id", how="left")
+    if features is not None:
+        f = features[["account_id", "scoring_date", "steady_history", "payroll_regular"]]
+        nodes = nodes.merge(f, on=["account_id", "scoring_date"], how="left")
+    for c in ("steady_history", "payroll_regular"):
+        if c not in nodes:
+            nodes[c] = np.nan
+    nodes["steady_history"] = pd.to_numeric(nodes.steady_history, errors="coerce").fillna(0) >= STEADY_MIN
+    nodes["payroll_regular"] = pd.to_numeric(nodes.payroll_regular, errors="coerce").fillna(0) >= 1
+    nodes["is_passport_merchant"] = False
+    if passports is not None and len(passports):
+        nodes["is_passport_merchant"] = nodes.account_id.isin(set(passports.merchant_id))
+    return nodes
+
+
+def recovery(found: pd.DataFrame, accounts: pd.DataFrame, rings: pd.DataFrame, min_jaccard: float = 0.5):
+    """Evaluation only (ground truth): per planted ring, the best Jaccard overlap with a found ring
+    and how many found rings hold its members. Never an input to links or growth."""
+    mem = accounts.loc[accounts.ring_id.notna(), ["account_id", "ring_id"]].rename(columns={"ring_id": "planted"})
+    j = mem.merge(found, on="account_id", how="left")
+    size_p = mem.groupby("planted").size()
+    size_f = found.groupby("ring_id").size()
+    inter = j.dropna(subset=["ring_id"]).groupby(["planted", "ring_id"]).size().rename("inter").reset_index()
+    inter["jaccard"] = inter.inter / (inter.planted.map(size_p) + inter.ring_id.map(size_f) - inter.inter)
+    best = inter.sort_values("jaccard", ascending=False).drop_duplicates("planted").set_index("planted")
+    out = rings[["ring_id", "size", "evasions", "held_out", "last_active_ts"]].set_index("ring_id")
+    out["best_found"] = best.ring_id
+    out["jaccard"] = best.jaccard.reindex(out.index).fillna(0.0)
+    out["n_found"] = j.dropna(subset=["ring_id"]).groupby("planted").ring_id.nunique().reindex(out.index).fillna(0)
+    out["recovered"] = out.jaccard >= min_jaccard
+    return out.reset_index()
+
+
+def _pairs_of(ring_row, accounts):
+    from gen.generator import ring_networks
+    members = sorted(accounts.account_id[accounts.ring_id == ring_row.ring_id])
+    return [list(n) for n in ring_networks(members, list(ring_row.evasions))]
+
+
+def pick_spine_ring(rec_on, rec_off, found_on, found_off, accounts, rings):
+    """Choose the demo ring (ground truth used only to pick it): a split_shared ring whose pairs sit
+    in different found rings with links off and all in one found ring with links on, preferring a
+    clean match (Jaccard) and more pairs."""
+    split = rings[rings.evasions.map(lambda e: "split_shared" in list(e))]
+    on_map = dict(zip(found_on.account_id, found_on.ring_id))
+    off_map = dict(zip(found_off.account_id, found_off.ring_id))
+    best, key = None, None
+    for r in split.itertuples():
+        members = sorted(accounts.account_id[accounts.ring_id == r.ring_id])
+        on = {on_map.get(a) for a in members}
+        off = {off_map.get(a) for a in members}
+        if len(on) != 1 or None in on:
+            continue
+        jac = float(rec_on.set_index("ring_id").jaccard.get(r.ring_id, 0.0))
+        k = (len(off - {None}) >= 2, round(jac, 2), len(off - {None}), -abs(len(members) - 8))
+        if key is None or k > key:
+            best, key = r, k
+    return best
+
+
+def spine_demo_text(ring, found_on, found_off, links, money, stats_on, rec_on, rec_off, link_counts,
+                    accounts, n_on: int, n_off: int) -> str:
+    pairs = _pairs_of(ring, accounts)
+    members = sorted(a for p in pairs for a in p)
+    on_map = dict(zip(found_on.account_id, found_on.ring_id))
+    off_map = dict(zip(found_off.account_id, found_off.ring_id))
+    rid_on = on_map[members[0]]
+    st = stats_on.set_index("ring_id").loc[rid_on]
+    on_members = sorted(found_on.account_id[found_on.ring_id == rid_on])
+    pair_of = {a: i for i, p in enumerate(pairs) for a in p}
+    mset = set(members)
+    L = ["# Spine demo: a split ring rejoined by link edges", "",
+         f"Planted ring **{ring.ring_id}** (ground truth, used only to pick this example and to score the "
+         f"result): {len(members)} accounts, evasions {', '.join(ring.evasions)}, shared traces "
+         f"{', '.join(ring.shared_traces) or 'none'}. The operator cut it into {len(pairs)} networks of two "
+         "accounts that never pay each other.", "",
+         "## Links off (money edges only)", "",
+         "| pair | accounts | money between them | found ring (links off) |", "|---|---|---|---|"]
+    for i, p in enumerate(pairs, start=1):
+        mm = money[money.src.isin(p) & money.dst.isin(p)]
+        flows = ", ".join(f"{s}→{d} Rs {a:,.0f} ({c}×)" for s, d, a, c in zip(mm.src, mm.dst, mm.amount, mm["count"]))
+        found = sorted({str(off_map.get(a, "none")) for a in p})
+        L.append(f"| {i} | {', '.join(p)} | {flows or 'none'} | {', '.join(found)} |")
+    n_off_rings = len({off_map.get(a) for a in members} - {None})
+    L += ["", f"With links off the {len(members)} accounts land in **{n_off_rings} separate rings** "
+          f"(plus {sum(a not in off_map for a in members)} account(s) in no ring): no money edge crosses a pair.", "",
+          "## Links on", "",
+          f"All {len(members)} accounts are in **one ring, {rid_on}** ({len(on_members)} accounts; "
+          f"{len(set(on_members) - mset)} not in the planted ring). Ring score {st.ring_score:.3f} "
+          f"({st.band}): mean p {st.mean_p:.3f}, forwarded share {st.forwarded_share:.3f}, mean inner link "
+          f"strength {st.mean_link_strength:.3f}. Banks {', '.join(st.banks)}; exits "
+          f"{', '.join(st.exit_types)}; money still reachable Rs {st.money_reachable:,.0f}.", "",
+          "### The links that rejoin the pairs (each with its type and evidence)", "",
+          "| a | b | type | weight | evidence |", "|---|---|---|---|---|"]
+    lk = links[links.a.isin(mset) & links.b.isin(mset)]
+    lk = lk[[pair_of[a] != pair_of[b] for a, b in zip(lk.a, lk.b)]]
+    for r in lk.itertuples():
+        L.append(f"| {r.a} | {r.b} | {r.type} | {r.weight:.2f} | {', '.join(map(str, r.evidence))} |")
+    comb = combine_links(lk)
+    strong = comb[comb.strength >= STRONG_LINK]
+    L += ["", f"{len(lk)} links between accounts of different pairs; combined per account pair "
+          f"(1 − Π(1 − w)): {len(comb)} pairs, **{len(strong)} strong** (≥ {STRONG_LINK}), the ones growth follows.", "",
+          "| a | b | strength | types |", "|---|---|---|---|"]
+    for r in comb.sort_values("strength", ascending=False).itertuples():
+        L.append(f"| {r.a} | {r.b} | {r.strength:.3f} | {', '.join(r.types)} |")
+
+    def share(rec, mask):
+        sub = rec[mask(rec)]
+        return f"{int(sub.recovered.sum())} / {len(sub)}"
+    is_split = lambda r: r.evasions.map(lambda e: "split_shared" in list(e))  # noqa: E731
+    active = lambda r: r.last_active_ts >= pd.Timestamp("2026-05-01")      # noqa: E731
+    L += ["", "## Whole world (links off vs on)", "",
+          "| | links off | links on |", "|---|---|---|",
+          f"| rings found | {n_off} | {n_on} |",
+          f"| planted rings recovered (Jaccard ≥ 0.5), all | {share(rec_off, lambda r: r.ring_id.notna())} | "
+          f"{share(rec_on, lambda r: r.ring_id.notna())} |",
+          f"| planted rings recovered, active in test months | {share(rec_off, active)} | {share(rec_on, active)} |",
+          f"| split_shared rings recovered | {share(rec_off, is_split)} | {share(rec_on, is_split)} |", "",
+          "Link edges by type: " + ", ".join(f"{k} {v:,}" for k, v in link_counts.items()) + ".", ""]
+    return "\n".join(L)
+
+
 def main() -> None:
-    print("[rings] not built yet (phase 3)")
+    import time
+    import pyarrow.dataset as ds
+    from core.links import TEST_START, test_month_account_scores
+    t0 = time.perf_counter()
+    accounts = pd.read_parquet(DATA_DIR / "accounts.parquet")
+    tx = pd.read_parquet(DATA_DIR / "transactions.parquet")
+    planted = pd.read_parquet(DATA_DIR / "rings.parquet")
+    scores = pd.read_parquet(DATA_DIR / "scores.parquet", columns=["account_id", "scoring_date", "p_mule", "band"])
+    acc_scores = test_month_account_scores(scores)
+    feats = ds.dataset(DATA_DIR / "features.parquet").to_table(
+        columns=["account_id", "scoring_date", "steady_history", "payroll_regular"],
+        filter=ds.field("scoring_date") >= TEST_START).to_pandas()
+    feats["scoring_date"] = feats.scoring_date.astype(acc_scores.scoring_date.dtype)
+    nodes = node_table(acc_scores, accounts, feats)
+    money = pd.read_parquet(DATA_DIR / "money_edges.parquet")
+    links = pd.read_parquet(DATA_DIR / "link_edges.parquet")
+    links["evidence"] = links.evidence.map(list)
+    combined = combine_links(links)
+    found_on = find_rings(nodes, money, combined, use_links=True)
+    found_off = find_rings(nodes, money, combined, use_links=False)
+    stats_on = ring_stats(found_on, nodes, money, tx, combined)
+    found_on.to_parquet(DATA_DIR / "rings_found.parquet", index=False)
+    found_off.to_parquet(DATA_DIR / "rings_found_links_off.parquet", index=False)
+    stats_on.to_parquet(DATA_DIR / "ring_stats.parquet", index=False)
+    print(f"[rings] {found_on.ring_id.nunique():,} rings with links on, {found_off.ring_id.nunique():,} with "
+          f"links off ({time.perf_counter() - t0:.0f}s)")
+    rec_on, rec_off = recovery(found_on, accounts, planted), recovery(found_off, accounts, planted)
+    ring = pick_spine_ring(rec_on, rec_off, found_on, found_off, accounts, planted)
+    if ring is None:
+        raise RuntimeError("no split_shared ring rejoined with links on: the spine demo has nothing to show")
+    text = spine_demo_text(ring, found_on, found_off, links, money, stats_on, rec_on, rec_off,
+                           links.type.value_counts().to_dict(), accounts,
+                           found_on.ring_id.nunique(), found_off.ring_id.nunique())
+    RESULTS_DIR.mkdir(exist_ok=True)
+    SPINE_DEMO.write_text(text, encoding="utf-8")
+    print(f"[rings] recovered {int(rec_on.recovered.sum())} / {len(rec_on)} planted rings with links on, "
+          f"{int(rec_off.recovered.sum())} with links off; spine demo {ring.ring_id} -> {SPINE_DEMO.name} "
+          f"({time.perf_counter() - t0:.0f}s)")
