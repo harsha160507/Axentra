@@ -14,6 +14,7 @@ BANDS = tuple(BAND_CUTOFFS)               # clear < monitor < freeze < escalate
 ACTION_BANDS = ("freeze", "escalate")     # "actioned" in the metrics (B8.1)
 MONITOR_LOW = BAND_CUTOFFS["monitor"]
 ALERT_BUDGET_K = 40                        # alerts one analyst can work per day (default)
+HELD_OUT_ARCHETYPES = ("trading_wash",)    # B1 held-out archetype (gen.generator)
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
@@ -21,7 +22,8 @@ SUMMARY_PATH = ROOT / "results" / "p2_score_summary.md"
 SEED = 20261219
 LGBM_PARAMS = dict(n_estimators=300, learning_rate=0.05, num_leaves=31, min_child_samples=50,
                    subsample=0.8, subsample_freq=1, colsample_bytree=0.8, reg_lambda=1.0,
-                   random_state=SEED, verbose=-1, n_jobs=4)
+                   random_state=SEED, verbose=-1, n_jobs=4,
+                   deterministic=True, force_row_wise=True)
 
 
 def band_of(p: float) -> str:
@@ -53,12 +55,18 @@ class ScoreResult:
 def _train_labels(features: pd.DataFrame, accounts: pd.DataFrame, rings: pd.DataFrame | None) -> pd.Series:
     """is_mule per row; with `rings`, a mule's rows before its ring's first inflow are dropped
     (NaN): the account was not acting as a mule yet, so it is neither a positive nor a negative.
-    Mule rows with no own flows in the 30 days before the date are left out the same way."""
+    Mule rows with no own flows in the 30 days before the date are left out the same way, and so
+    are all rows of held-out rings (`rings.held_out`, else the trading_wash archetype)."""
     acc = accounts.set_index("account_id")
     y = features.account_id.map(acc.is_mule).astype(float)
     # a mule with no own flows in the last 30 days is not acting as a mule on that date
     idle = (features.in_30d.fillna(0) + features.out_30d.fillna(0) <= 0).to_numpy()
     y[(y == 1).to_numpy() & idle] = np.nan
+    # held-out rings (B1: trading_wash, split_clean) never train, whatever their timing
+    held = acc.archetype.isin(HELD_OUT_ARCHETYPES) if "archetype" in acc else pd.Series(False, index=acc.index)
+    if rings is not None and "held_out" in rings:
+        held = held | acc.ring_id.map(rings.set_index("ring_id").held_out).fillna(False).astype(bool)
+    y[(y == 1).to_numpy() & features.account_id.map(held).fillna(False).to_numpy(dtype=bool)] = np.nan
     if rings is not None:
         start = acc.ring_id.map(rings.set_index("ring_id").first_inflow_ts)
         first = features.account_id.map(start)
