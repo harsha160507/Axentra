@@ -52,9 +52,13 @@ class ScoreResult:
 
 def _train_labels(features: pd.DataFrame, accounts: pd.DataFrame, rings: pd.DataFrame | None) -> pd.Series:
     """is_mule per row; with `rings`, a mule's rows before its ring's first inflow are dropped
-    (NaN): the account was not acting as a mule yet, so it is neither a positive nor a negative."""
+    (NaN): the account was not acting as a mule yet, so it is neither a positive nor a negative.
+    Mule rows with no own flows in the 30 days before the date are left out the same way."""
     acc = accounts.set_index("account_id")
     y = features.account_id.map(acc.is_mule).astype(float)
+    # a mule with no own flows in the last 30 days is not acting as a mule on that date
+    idle = (features.in_30d.fillna(0) + features.out_30d.fillna(0) <= 0).to_numpy()
+    y[(y == 1).to_numpy() & idle] = np.nan
     if rings is not None:
         start = acc.ring_id.map(rings.set_index("ring_id").first_inflow_ts)
         first = features.account_id.map(start)
