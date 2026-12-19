@@ -67,7 +67,7 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 | Phase | Serves | Status | Tests (file) | Result shown at the gate |
 |---|---|---|---|---|
 | P0 Setup | all | **Done** (19 Dec 20:04, gate PASS, 23/23) | `test_p0_setup.py` | `results/p0_env.md`: Python 3.13.2, leidenalg 0.12.0 (no Louvain fallback), lightgbm 4.7.0, igraph 1.0.0; UI scaffold present |
-| P1 Generator + attacker | all | Not started | `test_p1_generator.py` | `results/p1_data_summary.md`: counts vs B1.1, rings per bucket/evasion, txns/account/month, **baseline AUC < 0.95** |
+| P1 Generator + attacker | all | **Done** (19 Dec 22:32, gate PASS, 57/57 incl. p0; p1 34) | `test_p1_generator.py` | `results/p1_data_summary.md`: counts vs B1.1, rings per bucket/evasion, txns/account/month, **baseline AUC < 0.95** |
 | P2 Features, score, reasons | all | Not started | `test_p2_score.py` | `results/p2_score_summary.md`: band counts, train AUC, top flag with its 3–6 reason codes and txn IDs |
 | P3 Edges, growth, Leiden | **link edges** | Not started | `test_p3_rings.py` | `results/spine_demo.md`: one split_shared ring, links off (pairs) vs on (one ring), each link's type + evidence |
 | P4 Join, disclosure, passport | **disclosure curve** | Not started | `test_p4_xbank.py` | `results/disclosure_curve.png/.csv` + headline sentence; alone vs joined score counts |
@@ -87,9 +87,17 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 - Gate p0 PASS (23 passed); P1+ tests red as expected (`NotImplementedError`).
 - Git: https://github.com/harsha160507/axentra, branch `main`, 8 commits. The two old `.docx` drafts are gitignored (`/*.docx`, local reference only).
 
+### What P1 delivered (19 Dec)
+- `gen/generator.py`: 40,000 accounts (A 24,000 / B 16,000), 2,398,043 txns (9.99/account/month), 264 rings (130/130/4), 2,295 mules, 4,316 victims; lookalikes first (all 8 meet B1.3); evasions with size ≥ 4 and held-out (month 5+) rules; deterministic (identical parquet hashes across runs); ~40 s to generate, ~80 s for `tasks.py data`.
+- `gen/attacker.py`: `eligible`, `apply_scenario` (15 scenarios; victims and amounts kept; planted world never mutated; no txn before open_date; moved members get a branch/agent at their new bank, cohorts kept together).
+- `eval/baseline.py`: `baseline_features`, `baseline_auc` → **0.840** on months 1–4 (< 0.95), no leakage (tester-checked). `baseline_scores` stays a P6 stub.
+- `results/p1_data_summary.md` (counts vs B1.1, rings per bucket × evasion, volume by month/archetype, lookalike table, baseline AUC). `tasks.py data --small` → `data/sample/` (gitignored).
+- Agent loop: builder → tester (5 faults) → builder 2 → tester (1 fault: attacker branch/bank mismatch) → fix → targeted tester (no faults) → reviewer (approved). Tests 17 → 34 in p1 (regressions for pre-open txns, amounts ≥ 1, split_clean pairs sharing nothing, branch matches bank).
+- Known gaps (notes only): mules 2,295 vs "about 2,380" (ring sizes drawn within B1.1 ranges); fresh mule accounts and no-income honest accounts may spend slightly more than they receive in months 1–4.
+
 ### What is next
-1. **P1 (20:00–22:00)**: generator (lookalikes first, then background, then rings + evasions), attacker `eligible`/`apply_scenario`, `eval.baseline.baseline_auc`; `python tasks.py data` must also write `results/p1_data_summary.md`. Gate p1. If AUC ≥ 0.95, fix the generator, not the model.
-2. Then P2 → P3 → P4 → P6 on Track D; P5 on Track U in parallel (solo: P5 after P4, Streamlit fallback if past 3:30 AM).
+1. **P2 (behind schedule; planned 22:00–00:00)**: `core/features.py`, `core/score.py`, `core/reasons.py`; gate p2. Lean loop: builder → one targeted tester round → reviewer.
+2. Then P3 → P4 → P6 on Track D; P5 after P4 (solo), Streamlit fallback if past 3:30 AM.
 
 ## Build plan (timeline, IST)
 
@@ -143,6 +151,7 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 - Accounts are scored daily in test months; `core.score.account_scores` collapses to one row per account (strongest day) for rings, join and the queue.
 - `K_join` comes from `AXENTRA_JOIN_KEY` (`.env`, never committed); tests use a fixed key.
 - P1 data contract (later phases rely on it):
+  - `accounts.pre_period_in` / `pre_period_out`: B1.5 synthetic pre-period averages for the own-history baseline.
   - Account ids are neutral (`AC000123`); the bank is only in `accounts.bank`. Colluding merchants are **external** QR payees (`CM…`, not accounts); legit merchants are accounts (`type == merchant`).
   - External ids: victims `V…`, ATMs `ATM…`, exchanges `EXn` (deposit ref in `exit_ref` as `EXn-<ref>`), wallets `WALn` (`WALn-<id>`), ring operator accounts `XO…`, suppliers `SUP…`, clients `CLI…`, employers `EMP…`, people `XP…`, billers `BILL…`.
   - `exit_type`/`exit_ref` are set on every outflow from a bank account (bank_transfer ref = payee id; CARD purchases count as `merchant_qr`) and null when the payer is external. `device_id`/`ip_prefix` are the payer's, null for external payers.
