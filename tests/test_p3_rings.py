@@ -115,3 +115,124 @@ def test_full_spine_demo_written():
     text = require(RESULTS / "spine_demo.md").read_text(encoding="utf-8")
     assert "links off" in text.lower() and "links on" in text.lower()
     assert any(t in text for t in L.LINK_TYPES), "each link must print its reason"
+
+
+# ---- hand-built link world: each link type fires on its own trace, within its window ----
+
+def _acc(ids, **kw):
+    n = len(ids)
+    return pd.DataFrame({"account_id": ids, "bank": "A",
+                         "open_date": kw.get("open", [pd.Timestamp("2025-01-01") + pd.Timedelta(days=60 * i) for i in range(n)]),
+                         "branch_id": kw.get("branch", [f"BR{i}" for i in range(n)]),
+                         "onboarding_agent_id": [f"AG{i}" for i in range(n)],
+                         "device_ids": kw.get("dev", [[f"D{i}"] for i in range(n)]),
+                         "ip_prefixes": kw.get("ip", [[f"10.0.{i}"] for i in range(n)]),
+                         "phone_hash": [f"P{i}" for i in range(n)], "email_pattern": "first_last@x"})
+
+
+def _tx(rows):
+    out = []
+    for i, (ts, src, dst, kind, ref) in enumerate(rows):
+        ext_src, ext_dst = not src.startswith("a"), not dst.startswith("a")
+        out.append({"txn_id": f"T{i:04d}", "ts": pd.Timestamp(ts), "src_account": src, "dst_account": dst,
+                    "src_bank": "external" if ext_src else "A", "dst_bank": "external" if ext_dst else "A",
+                    "amount": 1000.0, "channel": "UPI", "exit_type": None if ext_src else kind,
+                    "exit_ref": None if ext_src else ref, "device_id": None, "ip_prefix": None})
+    return pd.DataFrame(out)
+
+
+def _links_for(acc, tx, cands=None):
+    money = L.money_edges(tx)
+    return L.link_edges(acc, tx, set(cands or acc.account_id), money)
+
+
+def _types(links, a, b):
+    return set(links.type[(links.a == a) & (links.b == b)])
+
+
+def test_common_source_needs_7_days():
+    acc = _acc(["a1", "a2", "a3"])
+    tx = _tx([("2026-05-01 10:00", "V1", "a1", None, None), ("2026-05-05 10:00", "V1", "a2", None, None),
+              ("2026-05-20 10:00", "V1", "a3", None, None)])
+    lk = _links_for(acc, tx)
+    assert "common_source" in _types(lk, "a1", "a2")
+    assert not _types(lk, "a1", "a3") and not _types(lk, "a2", "a3"), "15 days apart is not a common source"
+    ev = lk.loc[(lk.a == "a1") & (lk.type == "common_source"), "evidence"].iloc[0]
+    assert ev[0] == "V1" and set(ev[1:3]) == {"T0000", "T0001"}
+
+
+def test_common_exit_atm_window_and_exact_crypto_ref():
+    acc = _acc(["a1", "a2", "a3"])
+    tx = _tx([("2026-05-01 10:00", "a1", "ATM1", "cash", "ATM1"), ("2026-05-01 20:00", "a2", "ATM1", "cash", "ATM1"),
+              ("2026-05-04 10:00", "a3", "ATM1", "cash", "ATM1"),
+              ("2026-05-01 10:00", "a1", "EX0", "crypto", "EX0-abc"), ("2026-06-20 10:00", "a3", "EX0", "crypto", "EX0-abc")])
+    lk = _links_for(acc, tx)
+    assert "common_exit" in _types(lk, "a1", "a2")            # same ATM, 10 h apart
+    assert "common_exit" not in _types(lk, "a2", "a3")        # same ATM, 2.5 days apart
+    assert "common_exit" in _types(lk, "a1", "a3")            # same deposit reference, any time
+    ev = lk.loc[(lk.a == "a1") & (lk.b == "a3"), "evidence"].iloc[0]
+    assert ev[0] == "EX0-abc"
+
+
+def test_shared_fingerprint_device_not_ip_alone():
+    acc = _acc(["a1", "a2", "a3"], dev=[["D1"], ["D1"], ["D3"]], ip=[["10.0.0"], ["10.0.0"], ["10.0.0"]])
+    lk = _links_for(acc, _tx([("2026-05-01", "V9", "a1", None, None)]))
+    assert _types(lk, "a1", "a2") == {"shared_fingerprint"}
+    assert lk.loc[lk.a == "a1", "evidence"].iloc[0] == ["D1", "10.0.0"]
+    assert not _types(lk, "a1", "a3"), "a shared ISP prefix alone is not a fingerprint"
+
+
+def test_opening_cohort_within_14_days_same_branch():
+    acc = _acc(["a1", "a2", "a3"], branch=["BR1", "BR1", "BR1"],
+               open=[pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-10"), pd.Timestamp("2026-02-01")])
+    lk = _links_for(acc, _tx([("2026-05-01", "V9", "a1", None, None)]))
+    assert _types(lk, "a1", "a2") == {"opening_cohort"}
+    assert not _types(lk, "a1", "a3") and not _types(lk, "a2", "a3")
+
+
+def test_no_link_parallel_to_money_and_links_need_a_candidate():
+    acc = _acc(["a1", "a2", "a3", "a4"], dev=[["D1"], ["D1"], ["D2"], ["D2"]])
+    tx = _tx([("2026-05-01 10:00", "a1", "a2", "bank_transfer", "a2"),
+              ("2026-05-02 10:00", "a1", "a4", "bank_transfer", "a4")])   # a4: 1-hop money neighbour of a1
+    lk = _links_for(acc, tx, cands={"a1", "a3"})
+    assert not _types(lk, "a1", "a2"), "a1 pays a2: a money edge, never a link"
+    assert _types(lk, "a3", "a4") == {"shared_fingerprint"}
+    lk2 = _links_for(acc, tx, cands={"a1"})
+    assert not _types(lk2, "a3", "a4"), "neither end a candidate"
+    lk3 = _links_for(acc, tx[tx.dst_account != "a4"], cands={"a1", "a3"})
+    assert not _types(lk3, "a3", "a4"), "a4 outside the scope (candidates + 1-hop money neighbours)"
+
+
+def test_sync_timing_on_lockstep_hours():
+    acc = _acc(["a1", "a2", "a3"])
+    rows = []
+    for d in range(10):
+        for h in (3, 9, 15):
+            ts = pd.Timestamp("2026-05-01") + pd.Timedelta(days=d, hours=h)
+            rows += [(ts, "V1", "a1", None, None), (ts + pd.Timedelta(minutes=5), "V2", "a2", None, None)]
+        rows.append((pd.Timestamp("2026-05-01") + pd.Timedelta(days=d, hours=d % 24), "V3", "a3", None, None))
+    tx = _tx(rows)
+    money = L.money_edges(tx)
+    lk, sync = L.link_edges(acc, tx, {"a1", "a2", "a3"}, money, with_sync_score=True)
+    assert "sync_timing" in _types(lk, "a1", "a2")
+    assert sync["a1"] >= L.SYNC_MIN_CORR and sync["a3"] < L.SYNC_MIN_CORR
+    ev = lk.loc[(lk.a == "a1") & (lk.b == "a2") & (lk.type == "sync_timing"), "evidence"].iloc[0]
+    assert ev[0].startswith("corr=") and ev[1] == "coactive_days=10"
+
+
+def test_ring_stats_on_split_ring():
+    nodes, money, links, r_ids, q_ids = _split_ring_graph()
+    nodes = nodes.assign(bank="A")
+    found = RG.find_rings(nodes, money, links)
+    victims = pd.DataFrame([{"src": "V1", "dst": a, "amount": 2000.0, "count": 1, "first_ts": pd.Timestamp("2026-05-01"),
+                             "last_ts": pd.Timestamp("2026-05-01"), "median_delay_s": float("nan")} for a in r_ids])
+    tx = pd.DataFrame([{"txn_id": "T1", "ts": pd.Timestamp("2026-05-01"), "src_account": "r0", "dst_account": "ATM1",
+                        "exit_type": "cash"}])
+    st = RG.ring_stats(found, nodes, pd.concat([money, victims], ignore_index=True), tx, links).set_index("ring_id")
+    r = st.loc[_ring_of(found, "r0")]
+    assert r["size"] == 8 and r.banks == ["A"] and r.exit_types == ["cash"]
+    assert r.total_volume == pytest.approx(8 * 2000.0)
+    assert r.forwarded_share == pytest.approx(40.0 / 16000.0)     # only the two shop purchases left the ring
+    assert r.money_reachable == pytest.approx(16000.0 - 40.0)
+    assert r.ring_score == pytest.approx(RG.ring_score([0.7] * 8, r.forwarded_share, [r.mean_link_strength] * 24))
+    assert r.band in ("clear", "monitor", "freeze", "escalate")
