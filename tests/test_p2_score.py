@@ -83,3 +83,31 @@ def test_full_outputs_exist():
     s = pd.read_parquet(require(DATA / "scores.parquet"))
     assert {"account_id", "p_mule", "band"} <= set(s.columns)
     require(RESULTS / "p2_score_summary.md")
+
+
+@pytest.mark.full
+def test_full_every_flag_has_reasons_and_counter_evidence():
+    from conftest import DATA, require
+    acc = pd.read_parquet(require(DATA / "account_scores.parquet"))
+    reasons = pd.read_parquet(require(DATA / "reasons.parquet"))
+    ce = pd.read_parquet(require(DATA / "counter_evidence.parquet"))
+    flagged = acc.loc[acc.band.isin(S.ACTION_BANDS), "account_id"]
+    n = reasons.groupby("account_id").size().reindex(flagged, fill_value=0)
+    assert n.between(R.MIN_CODES, R.MAX_CODES).all(), n[~n.between(R.MIN_CODES, R.MAX_CODES)].head()
+    assert reasons.txn_ids.map(len).gt(0).all()
+    checks = ce[ce.account_id.isin(flagged)].groupby("account_id").check.nunique().reindex(flagged, fill_value=0)
+    assert (checks == len(R.COUNTER_EVIDENCE_CHECKS)).all()
+
+
+def test_no_lookahead_in_features(small_world):
+    """Features on a date must not change when every later transaction is removed."""
+    from eval.split import month_start
+    d = pd.Timestamp(month_start(3)) + pd.Timedelta(days=9)
+    full = F.build_features(small_world, [d])
+    cut = dict(small_world)
+    cut["transactions"] = small_world["transactions"][small_world["transactions"].ts < d]
+    early = F.build_features(cut, [d])
+    cols = F.feature_columns()
+    a = full.set_index("account_id")[cols].sort_index()
+    b = early.set_index("account_id")[cols].sort_index()
+    pd.testing.assert_frame_equal(a, b)
