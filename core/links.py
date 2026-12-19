@@ -247,13 +247,17 @@ def hourly_activity(transactions, accounts: list, weight: str | None = SYNC_ACTI
     return m, h0
 
 
+SYNC_BLOCK_ROWS = 512    # rows per block of the n x n products (~8.5 MB per float32 block at n = 4,154)
+
+
 def sync_pairs(transactions, accounts):
     """Pearson correlation of two accounts' hourly activity over the days both were active, for
     every two `accounts` active together on >= SYNC_MIN_ACTIVE_DAYS days.
 
     All sums come from matrix products: hours x days indicator M, active-day matrix D, so the
     per-pair sums over co-active days are (X M) D^T, (X^2 M) D^T and X X^T (an hour both were
-    active in lies on a co-active day). Returns (pairs: a, b, corr, coactive_days, hours) for
+    active in lies on a co-active day), computed SYNC_BLOCK_ROWS rows at a time (memory O(block x n),
+    not ~6 dense n x n matrices). Returns (pairs: a, b, corr, coactive_days, hours) for
     corr >= SYNC_MIN_CORR, and sync_score = each account's highest such correlation (0 if none)."""
     from scipy import sparse
     accounts = sorted(accounts)
@@ -268,28 +272,47 @@ def sync_pairs(transactions, accounts):
     xd = (X @ M).toarray()                                   # per-day sums
     x2d = (X.multiply(X) @ M).toarray()
     D = (xd > 0).astype(np.float32)
-    co = D @ D.T                                             # co-active days
-    sx = (xd.astype(np.float32) @ D.T)                       # sum of x over the pair's co-active days
-    sxx = (x2d.astype(np.float32) @ D.T)
-    sxy = (X @ X.T).toarray().astype(np.float32)
-    N = 24.0 * co
-    vx = N * sxx - sx * sx
-    with np.errstate(invalid="ignore", divide="ignore"):
-        corr = (N * sxy - sx * sx.T) / np.sqrt(vx * vx.T)
-    corr[~np.isfinite(corr) | (co < SYNC_MIN_ACTIVE_DAYS)] = 0.0
-    np.fill_diagonal(corr, 0.0)
-    del sx, sxx, sxy, vx, N
-    score = pd.Series(np.clip(corr.max(axis=1), 0.0, 1.0).astype(float),
+    xd32, x2d32 = xd.astype(np.float32), x2d.astype(np.float32)
+    XT = X.T.tocsc()
+    # the n x n products in row blocks, so memory stays O(SYNC_BLOCK_ROWS x n) whatever n is
+    best = np.zeros(n, dtype=np.float32)
+    hit_i, hit_j, hit_c, hit_d = [], [], [], []
+    for r0 in range(0, n, SYNC_BLOCK_ROWS):
+        r1 = min(r0 + SYNC_BLOCK_ROWS, n)
+        Db = D[r0:r1]
+        co = Db @ D.T                                        # co-active days
+        sx = xd32[r0:r1] @ D.T                               # sum of x over the pair's co-active days
+        sxT = (xd32 @ Db.T).T                                # the same sum for the other account
+        sxx = x2d32[r0:r1] @ D.T
+        sxxT = (x2d32 @ Db.T).T
+        sxy = (X[r0:r1] @ XT).toarray().astype(np.float32)
+        N = 24.0 * co
+        vx, vxT = N * sxx - sx * sx, N * sxxT - sxT * sxT
+        with np.errstate(invalid="ignore", divide="ignore"):
+            corr = (N * sxy - sx * sxT) / np.sqrt(vx * vxT)
+        corr[~np.isfinite(corr) | (co < SYNC_MIN_ACTIVE_DAYS)] = 0.0
+        rows = np.arange(r1 - r0)
+        corr[rows, rows + r0] = 0.0                          # the diagonal
+        best[r0:r1] = corr.max(axis=1)
+        bi, bj = np.nonzero(corr >= SYNC_MIN_CORR)
+        keep = bj > bi + r0                                  # upper triangle: each pair once
+        bi, bj = bi[keep], bj[keep]
+        hit_i.append(bi + r0)
+        hit_j.append(bj)
+        hit_c.append(corr[bi, bj])
+        hit_d.append(co[bi, bj])
+    score = pd.Series(np.clip(best, 0.0, 1.0).astype(float),
                       index=pd.Index(accounts, name="account_id"), name="sync_score")
-    i, j = np.nonzero(np.triu(corr >= SYNC_MIN_CORR, k=1))
+    i, j = np.concatenate(hit_i), np.concatenate(hit_j)
+    c, d = np.concatenate(hit_c), np.concatenate(hit_d)
     if len(i):
         ids = np.array(accounts, dtype=object)
         both = X[i].multiply(X[j]).tocsr()
         base = pd.Timestamp(h0 * HOUR_S, unit="s")
         hrs = [[(base + pd.Timedelta(hours=int(h))).strftime("%Y-%m-%dT%H")
                 for h in both.indices[both.indptr[k]:both.indptr[k + 1]][:5]] for k in range(len(i))]
-        pairs = pd.DataFrame({"a": ids[i], "b": ids[j], "corr": corr[i, j].astype(float),
-                              "coactive_days": co[i, j].astype(int), "hours": hrs})
+        pairs = pd.DataFrame({"a": ids[i], "b": ids[j], "corr": c.astype(float),
+                              "coactive_days": d.astype(int), "hours": hrs})
     return pairs, score
 
 

@@ -362,3 +362,24 @@ def test_opening_cohort_evidence_is_labelled_and_keeps_both_dates():
     acc2 = _acc(["a1", "a2"], branch=["BR1", "BR1"], open=[pd.Timestamp("2026-01-14"), pd.Timestamp("2026-01-08")])
     ev2 = _links_for(acc2, _tx([("2026-05-01", "V9", "a1", None, None)])).evidence.iloc[0]
     assert ev2 == ["branch=BR1", "opened=2026-01-14/2026-01-08"], "dates in a, b order; agent not shared"
+
+
+def test_sync_pairs_row_blocks_give_the_same_result(monkeypatch):
+    """sync_pairs computes its n x n products in row blocks (bounded memory): any block size, one answer."""
+    rows = []
+    for d in range(10):
+        for h in (3, 9, 15):
+            ts = pd.Timestamp("2026-05-01") + pd.Timedelta(days=d, hours=h)
+            rows += [(ts, "V1", "a1", None, None), (ts + pd.Timedelta(minutes=5), "V2", "a2", None, None),
+                     (ts + pd.Timedelta(minutes=9), "V4", "a4", None, None)]
+        rows.append((pd.Timestamp("2026-05-01") + pd.Timedelta(days=d, hours=d % 24), "V3", "a3", None, None))
+        rows.append((pd.Timestamp("2026-05-01") + pd.Timedelta(days=d, hours=(5 * d) % 24), "V5", "a5", None, None))
+    tx = _tx(rows)
+    accs = ["a1", "a2", "a3", "a4", "a5"]
+    ref_pairs, ref_score = L.sync_pairs(tx, accs)
+    assert len(ref_pairs) == 3                                # a1, a2, a4 in lockstep
+    for block in (1, 2, 3, 4, 5):
+        monkeypatch.setattr(L, "SYNC_BLOCK_ROWS", block)
+        pairs, score = L.sync_pairs(tx, accs)
+        pd.testing.assert_series_equal(score, ref_score)
+        pd.testing.assert_frame_equal(pairs, ref_pairs)
