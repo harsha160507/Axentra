@@ -60,6 +60,15 @@ Each phase is one SDLC cycle. Acceptance tests were written **before** the code 
 5. **Gate**: `python tasks.py gate pN` runs tests for **this phase and every earlier one** (regression), checks the artifacts exist, writes `results/reports/pN.md` and prints it. PASS or FAIL, nothing in between.
 6. **Record**: update Progress below (status, test counts, the headline number from the artifact), commit.
 
+### Agent loop per phase (decided 19 Dec, after P1)
+1. **Builder** agent implements the phase (small `PN:` commits, no push, no gate commit).
+2. **Tester** agent runs the tests and checks the spec independently; it edits nothing and returns a fault list (file:line, expected vs actual, severity).
+3. Faults → **builder 2** fixes them and adds a regression test per fault → tester again. Repeat until "NO FAULTS".
+4. **Reviewer** agent runs `python tasks.py gate pN` and checks the phase's "done when"; "approved" or a gap list.
+5. Main session: update Progress + "What PN delivered", commit `PN: gate PASS` with the report, push, and give the user a tabular report (what changed, what is visible in the demo).
+
+Time rules (user, after P1 ran ~30 min late): retest rounds are **targeted at the fix** plus the phase's tests, never a full re-sweep; one full tester round per phase at most; brief every agent to finish fast; run the targeted tester and the reviewer in parallel when both are read-only. P1's full second sweep took ~60 min, a targeted round ~3 min.
+
 Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also carry `full` and **fail** (never skip) when data is missing. Small-world fixtures in `tests/conftest.py` build the pipeline once per session from `gen/config.yaml` `scales.small` (2,500 accounts, 25 rings).
 
 ## Progress
@@ -96,7 +105,7 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 - Known gaps (notes only): mules 2,295 vs "about 2,380" (ring sizes drawn within B1.1 ranges); fresh mule accounts and no-income honest accounts may spend slightly more than they receive in months 1–4.
 
 ### What is next
-1. **P2 (behind schedule; planned 22:00–00:00)**: `core/features.py`, `core/score.py`, `core/reasons.py`; gate p2. Lean loop: builder → one targeted tester round → reviewer.
+1. **P2 (about 30 min behind; planned 22:00–00:00, P1 gated 22:32)**: `core/features.py`, `core/score.py`, `core/reasons.py`; gate p2. Lean loop: builder → one targeted tester round → reviewer.
 2. Then P3 → P4 → P6 on Track D; P5 after P4 (solo), Streamlit fallback if past 3:30 AM.
 
 ## Build plan (timeline, IST)
@@ -173,6 +182,9 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 - `tests/test_p7_p8_release.py` greps shipped code for `NotImplementedError` (the `except` in `gen.generator.main` is gone since P1).
 - Since P1, `test_pipeline_runs_end_to_end_doing_nothing` (p0) runs `tasks.py all`, which regenerates the full data (about 1 min), so the p0 tests take 1-2 min.
 - The P0 gate passes with P1+ tests red: the gate only runs markers up to the phase being gated.
+- Only one process at a time may regenerate `data/` (`tasks.py data`/`all`, `pytest -m p0`, `gate`): parallel agents must not both do it.
+- The attacker's output for a given seed changed with the P1 branch fix (extra random draws); compare scenario worlds only within one code version.
+- The generator's random IPs must come from the ISP pool (`G` pools); IDs or values drawn outside the pools of honest accounts leak the mule label.
 - 40k accounts × daily scoring dates in months 5–6 is ~2.4M feature rows: vectorise in pandas, compute link edges only among candidates.
 
 ## Commit plan (target: 180–200 commits for the whole project)
@@ -192,6 +204,7 @@ The whole project should land in **about 180–200 commits**. Commit small: one 
 | P8 Submission materials | 15 | 188 |
 | P9 Submit | 2 | 190 |
 
+- Status after P1: 41 commits vs 33 target (+8: the tester/fix rounds). Within the ±10 band; keep P2 at about its 25.
 - Check the running count with `git rev-list --count HEAD`; every gate report prints it next to the budget. If a gate finishes more than 10 commits off its cumulative target, adjust the next phases' granularity.
 - Every commit leaves the earlier phases' gates green (the current phase's tests may still be red mid-phase).
 - Messages: imperative, prefixed with the phase, e.g. `P3: add common_exit link edges via exit_ref index`. The phase's last commit is `P3: gate PASS` together with its report and the Progress row update.
