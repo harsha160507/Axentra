@@ -519,5 +519,225 @@ class _World:
                 self._share_device(net)
 
 
+    # ---- victims ----------------------------------------------------------------------------
+
+    def make_victims(self) -> None:
+        """Victims pay a ring on a fixed schedule (equal amounts, equal spacing), so the attacker
+        can rebuild the same payments under a new ring structure."""
+        rng, rows, vid = self.rng, [], 0
+        for s in self.rings:
+            k = s["size"]
+            first, end = s["first_inflow_s"], s["end_s"]
+            n_v = max(2, int(round(k * rng.uniform(1.2, 2.5))))
+            lockstep = "timing" in s["shared_traces"]
+            pulses = first + rng.integers(0, max(1, (end - first) // 2), size=3)
+            ring_interval = int(rng.integers(3, 15)) * DAY + int(rng.integers(0, DAY))
+            for j in range(n_v):
+                if j == 0:
+                    t0 = first
+                elif lockstep:
+                    t0 = int(pulses[rng.integers(0, 3)] + rng.integers(0, 1800))
+                else:
+                    t0 = int(first + rng.integers(0, max(1, int((end - first) * 0.6))))
+                interval = ring_interval if lockstep else int(rng.integers(3, 15)) * DAY + int(rng.integers(0, DAY))
+                planned = int(rng.integers(1, 9))
+                per = float(np.clip(round(rng.lognormal(np.log(15_000), 0.9), -2), 1_000, 300_000))
+                made = sum(1 for q in range(planned) if t0 + q * interval < end)
+                made = max(made, 1)
+                rows.append({"victim_id": f"V{vid:06d}", "ring_id": s["ring_id"], "first_s": t0,
+                             "interval_s": interval, "n_payments": made, "amount_per_payment": per,
+                             "total_amount": per * made,
+                             "still_paying": bool(planned > made and end >= self.T)})
+                vid += 1
+        v = pd.DataFrame(rows)
+        v["last_s"] = v.first_s + (v.n_payments - 1) * v.interval_s
+        self.victims = v
+
+
 EVASIONS_ORDER = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
 RARE_EMAIL_PATTERNS = ("first####@protonmail", "rand######@tempmail", "name.####@yandex", "xx#####@mailfence")
+
+
+# --------------------------------------------------------------------------------------------
+# Ring money flow (shared by the generator and the attacker)
+# --------------------------------------------------------------------------------------------
+
+_DELAY_RANGES = {"days": (1 * DAY, 7 * DAY), "weeks": (7 * DAY, 28 * DAY), "months": (28 * DAY, 75 * DAY)}
+EXIT_KINDS = ("bank_transfer", "cash", "crypto", "merchant_qr", "wallet")
+
+
+def ring_networks(members, evasions) -> list:
+    """Split rings are cut into networks of two consecutive members; others form one network."""
+    if set(evasions) & {"split_shared", "split_clean"}:
+        return [members[j:j + 2] for j in range(0, len(members), 2)]
+    return [members]
+
+
+def ring_flow(env, spec: dict, member_ids, victims: pd.DataFrame, rng: np.random.Generator, tx: _Tx) -> None:
+    """Emit one ring's money flow: victim payments in, forwarding along the ring's pattern, exits out.
+
+    `env` needs T, atms, exchanges, wallets, colluding. `spec` needs index, archetype, evasions,
+    slow_level, shared_traces. `victims` are this ring's victims (fixed schedules)."""
+    T, ri = int(env.T), int(spec["index"])
+    evs, arch = set(spec["evasions"]), spec["archetype"]
+    traces = set(spec.get("shared_traces") or [])
+    members = list(member_ids)
+    k = len(members)
+    split = bool(evs & {"split_shared", "split_clean"})
+    nets = ring_networks(members, evs)
+    out: dict[str, list] = {c: [] for c in ("src", "dst", "ts", "amount", "channel", "exit_type", "exit_ref")}
+
+    def put(src, dst, ts, amount, channel, exit_type, exit_ref):
+        if ts < T and amount >= 1:
+            out["src"].append(src); out["dst"].append(dst); out["ts"].append(int(ts))
+            out["amount"].append(round(float(amount), 2)); out["channel"].append(channel)
+            out["exit_type"].append(exit_type); out["exit_ref"].append(exit_ref)
+
+    # exits: one main kind (+ sometimes a second) or, under multi_exit, QR + cash + crypto + wallet
+    if "multi_exit" in evs:
+        kinds = ["merchant_qr", "cash", "crypto", "wallet"]
+    else:
+        kinds = [str(rng.choice(EXIT_KINDS, p=[0.3, 0.3, 0.2, 0.1, 0.1]))]
+        if rng.random() < 0.3:
+            kinds.append(str(rng.choice([x for x in EXIT_KINDS if x != kinds[0]])))
+
+    def make_refs():
+        return {
+            "atm": list(rng.choice(env.atms, size=int(rng.integers(1, 4)), replace=False)),
+            "crypto": [f"{rng.choice(env.exchanges)}-{h}" for h in _hex(rng, int(rng.integers(1, 3)), 12)],
+            "wallet": [f"{rng.choice(env.wallets)}-{h}" for h in _hex(rng, int(rng.integers(1, 3)), 8)],
+            "qr": list(rng.choice(env.colluding, size=min(len(env.colluding), int(rng.integers(1, 3))), replace=False)),
+            "op": [f"XO{h}" for h in _hex(rng, int(rng.integers(1, 4)), 9)],
+        }
+
+    shared_exits = (not split) or "exits" in traces
+    ring_refs = make_refs()
+    net_refs = [ring_refs if shared_exits else make_refs() for _ in nets]
+
+    level = spec.get("slow_level") if "slow" in evs else None
+    lockstep_delay = None
+    if "timing" in traces:
+        lockstep_delay = int(rng.integers(*_DELAY_RANGES[level])) if level else int(rng.integers(600, 4 * HOUR))
+
+    def delay() -> int:
+        if lockstep_delay is not None:
+            return lockstep_delay + int(rng.integers(0, 900))
+        if level:
+            return int(rng.integers(*_DELAY_RANGES[level]))
+        return int(np.clip(rng.lognormal(np.log(1800), 1.0), 60, 2 * DAY))
+
+    def skim(a):
+        return a * (1 - rng.uniform(0.01, 0.04))
+
+    def hop(src, dst, ts, amount, channel=None):
+        put(src, dst, ts, amount, channel or ("NEFT" if arch == "trading_wash" else
+                                              _upi_or_imps(np.array([amount]), rng)[0]), "bank_transfer", dst)
+
+    def exit_from(acc, ts, amount, refs):
+        kind = kinds[int(rng.integers(0, len(kinds)))]
+        ts += delay()
+        if kind == "cash":
+            c = int(min(math.ceil(amount / 20_000), 6))
+            atm = refs["atm"][int(rng.integers(0, len(refs["atm"])))]
+            for q in range(c):
+                put(acc, atm, ts + q * int(rng.integers(300, 3 * HOUR)), round(amount / c, -2), "ATM", "cash", atm)
+        elif kind == "crypto":
+            ref = refs["crypto"][int(rng.integers(0, len(refs["crypto"])))]
+            put(acc, ref.split("-")[0], ts, amount, "CRYPTO", "crypto", ref)
+        elif kind == "wallet":
+            ref = refs["wallet"][int(rng.integers(0, len(refs["wallet"])))]
+            c = 2 if amount > 10_000 else 1
+            for q in range(c):
+                put(acc, ref.split("-")[0], ts + q * int(rng.integers(60, HOUR)), amount / c, "WALLET", "wallet", ref)
+        elif kind == "merchant_qr":
+            m = refs["qr"][int(rng.integers(0, len(refs["qr"])))]
+            c = 2 if amount > 50_000 else 1
+            for q in range(c):
+                put(acc, m, ts + q * int(rng.integers(60, HOUR)), amount / c, "QR", "merchant_qr", m)
+        else:
+            op = refs["op"][int(rng.integers(0, len(refs["op"])))]
+            put(acc, op, ts, amount, "IMPS" if amount <= 500_000 else "NEFT", "bank_transfer", op)
+
+    def route(net, ts, amount, refs):
+        """Forward a received amount from the network's entry to its exits."""
+        n = len(net)
+        if n <= 2:
+            path = list(net) if rng.random() < 0.5 else list(net[::-1])
+        elif arch == "hub_and_spoke":
+            hubs = net[: max(1, n // 8)]
+            path = [net[int(rng.integers(len(hubs), n))], hubs[int(rng.integers(0, len(hubs)))]]
+        elif arch == "fan_out":
+            srcs = net[: max(1, n // 8)]
+            smurfs = net[len(srcs):]
+            src = srcs[int(rng.integers(0, len(srcs)))]
+            yield_entry(src)
+            parts = rng.choice(smurfs, size=min(len(smurfs), int(rng.integers(2, 6))), replace=False)
+            amount = skim(amount)
+            for sm in parts:
+                t = ts + delay()
+                hop(src, sm, t, amount / len(parts))
+                exit_from(sm, t, skim(amount / len(parts)), refs)
+            return
+        elif arch == "trading_wash":
+            fronts = net[: max(1, n // 5)]
+            suppliers = net[len(fronts):]
+            front = fronts[int(rng.integers(0, len(fronts)))]
+            yield_entry(front)
+            t = ts + delay()
+            stock = amount * rng.uniform(0.08, 0.18)       # real-looking stock purchase
+            ext = env_supplier()
+            put(front, ext, t, stock, "NEFT", "bank_transfer", ext)
+            sup = suppliers[int(rng.integers(0, len(suppliers)))]
+            t += int(rng.integers(HOUR, 3 * DAY))
+            amount = skim(amount - stock)
+            hop(front, sup, t, amount, "NEFT")
+            exit_from(sup, t, skim(amount), refs)
+            return
+        elif arch == "circular":
+            i = int(rng.integers(0, n))
+            h = int(min(n - 1, rng.integers(2, 5)))
+            path = [net[(i + j) % n] for j in range(h + 1)]
+        else:                                             # chain
+            i = int(rng.integers(0, n - 1))
+            h = int(rng.integers(1, 4))
+            path = list(net[i: min(n, i + h + 1)])
+        yield_entry(path[0])
+        for a, b in zip(path, path[1:]):
+            ts += delay()
+            amount = skim(amount)
+            hop(a, b, ts, amount)
+        exit_from(path[-1], ts, skim(amount), refs)
+
+    entry_box: list = []
+
+    def yield_entry(acc):
+        entry_box.append(acc)
+
+    def env_supplier():
+        return f"SUP{_hex(rng, 1, 8)[0]}"
+
+    for vi, v in enumerate(victims.itertuples(index=False)):
+        own_net = vi % len(nets)
+        for q in range(int(v.n_payments)):
+            t = int(v.first_s + q * v.interval_s)
+            ni = int(rng.integers(0, len(nets))) if (split and "victims" in traces) else own_net
+            net = nets[ni]
+            # the victim pays the network's entry; route() names the entry before forwarding
+            entry_box.clear()
+            mark = len(out["src"])
+            route(net, t + int(rng.integers(60, 1800)), v.amount_per_payment, net_refs[ni])
+            entry = entry_box[0] if entry_box else net[0]
+            ch = "NEFT" if arch == "trading_wash" and v.amount_per_payment > 50_000 else \
+                _upi_or_imps(np.array([v.amount_per_payment]), rng)[0]
+            for c in out:                                 # victim payment goes before its forwarding
+                out[c].insert(mark, None)
+            out["src"][mark], out["dst"][mark], out["ts"][mark] = v.victim_id, entry, t
+            out["amount"][mark], out["channel"][mark] = float(v.amount_per_payment), ch
+            out["exit_type"][mark], out["exit_ref"][mark] = None, None
+            if t >= T:
+                for c in out:
+                    del out[c][mark]
+    if out["src"]:
+        tx.emit(out["src"], out["dst"], np.array(out["ts"], dtype=np.int64), np.array(out["amount"], dtype=float),
+                np.array(out["channel"], dtype=object), np.array(out["exit_type"], dtype=object),
+                np.array(out["exit_ref"], dtype=object), ri)
