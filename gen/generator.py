@@ -990,7 +990,7 @@ class _World:
         return (np.round(in_ / months * open_frac * noise[0], 2), np.round(out_ / months * open_frac * noise[1], 2))
 
 
-def _finish_transactions(df: pd.DataFrame, ids, bank, devices, ips, rng, start) -> pd.DataFrame:
+def _finish_transactions(df: pd.DataFrame, ids, bank, devices, ips, rng, start, id_offset: int = 0) -> pd.DataFrame:
     """Add txn ids, banks and the paying device / IP prefix (internal payers only)."""
     bank_of = pd.Series(bank, index=ids)
     pos = pd.Series(np.arange(len(ids)), index=ids)
@@ -1008,7 +1008,7 @@ def _finish_transactions(df: pd.DataFrame, ids, bank, devices, ips, rng, start) 
     dev[internal] = np.where(first[internal], d0[si], d1[si])
     ip[internal] = np.where(first[internal], i0[si], i1[si])
     out = pd.DataFrame({
-        "txn_id": [f"T{i:08d}" for i in range(n)],
+        "txn_id": [f"T{i:08d}" for i in range(id_offset, id_offset + n)],
         "ts": (start + pd.to_timedelta(df.ts.to_numpy(), unit="s")).astype("datetime64[ns]"),
         "src_account": df.src.to_numpy(), "dst_account": df.dst.to_numpy(),
         "src_bank": df.src.map(bank_of).fillna("external").to_numpy(),
