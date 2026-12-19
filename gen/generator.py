@@ -912,7 +912,7 @@ class _World:
             for tt, L in zip(t, lump):
                 n_out = int(rng.integers(3, 8))
                 when = tt + np.sort(rng.integers(2 * DAY, 40 * DAY, n_out))
-                share = rng.dirichlet(np.ones(n_out)) * L * rng.uniform(0.85, 1.0)
+                share = np.maximum(rng.dirichlet(np.ones(n_out)) * L * rng.uniform(0.85, 1.0), 1.0)   # >= Rs 1
                 kinds = rng.choice(["cash", "wallet", "transfer", "crypto"], n_out, p=[0.4, 0.2, 0.25, 0.15])
                 if not self.crypto_user[sv]:
                     kinds[kinds == "crypto"] = "transfer"
