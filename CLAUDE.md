@@ -77,7 +77,7 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 |---|---|---|---|---|
 | P0 Setup | all | **Done** (19 Dec 20:04, gate PASS, 23/23) | `test_p0_setup.py` | `results/p0_env.md`: Python 3.13.2, leidenalg 0.12.0 (no Louvain fallback), lightgbm 4.7.0, igraph 1.0.0; UI scaffold present |
 | P1 Generator + attacker | all | **Done** (19 Dec 22:32, gate PASS, 57/57 incl. p0; p1 34) | `test_p1_generator.py` | `results/p1_data_summary.md`: counts vs B1.1, rings per bucket/evasion, txns/account/month, **baseline AUC < 0.95** |
-| P2 Features, score, reasons | all | Not started | `test_p2_score.py` | `results/p2_score_summary.md`: band counts, train AUC, top flag with its 3–6 reason codes and txn IDs |
+| P2 Features, score, reasons | all | **Done** (19 Dec 23:54, gate PASS, 75/75 incl. p0+p1; p2 18) | `test_p2_score.py` | `results/p2_score_summary.md`: band counts, train AUC, top flag with its 3–6 reason codes and txn IDs |
 | P3 Edges, growth, Leiden | **link edges** | Not started | `test_p3_rings.py` | `results/spine_demo.md`: one split_shared ring, links off (pairs) vs on (one ring), each link's type + evidence |
 | P4 Join, disclosure, passport | **disclosure curve** | Not started | `test_p4_xbank.py` | `results/disclosure_curve.png/.csv` + headline sentence; alone vs joined score counts |
 | P5 API + UI | demo | Not started | `test_p5_api.py` | `results/p5_api_smoke.md`: every endpoint's status + sample; maker-checker 409; UI demo path |
@@ -104,9 +104,17 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 - Agent loop: builder → tester (5 faults) → builder 2 → tester (1 fault: attacker branch/bank mismatch) → fix → targeted tester (no faults) → reviewer (approved). Tests 17 → 34 in p1 (regressions for pre-open txns, amounts ≥ 1, split_clean pairs sharing nothing, branch matches bank).
 - Known gaps (notes only): mules 2,295 vs "about 2,380" (ring sizes drawn within B1.1 ranges); fresh mule accounts and no-income honest accounts may spend slightly more than they receive in months 1–4.
 
+### What P2 delivered (19 Dec)
+- `core/features.py`: vectorised features at 1h/1d/7d/30d (+90d pass-through), peer percentiles within (date, bank, type, income_band, age bucket); 78 scoring dates (weekly months 1–4, daily months 5–6), 3,094,586 rows, 34 model features; no lookahead (`ts <` scoring date, tested). `sync_score`, `xbank_ring_neighbours`, `passport_weight` neutral until P3/P4.
+- `core/score.py`: LightGBM (deterministic) on 643,002 rows dated ≤ 2026-04-30; held-out rings and pre-first-inflow mule rows get no label. **Train AUC 0.997 (in-sample), test-month AUC 0.986** (P1 baseline 0.840). Bands (strongest day, test months): clear 36,390 / monitor 954 / freeze 533 / escalate 2,123; 2,835 accounts at freeze+ over all dates.
+- `core/reasons.py`: B4.1 codes + `YOUNG_IN_COHORT`, `YOUNG_SHARED_ID` (user-approved extension); every freeze+ account has 3–6 codes citing 41,473 own txn IDs + all 4 counter-evidence checks. Codes fired at threshold per flag: 0 → 373, 1 → 1,022, 2 → 899, ≥ 3 → 541; the rest are fillers marked "(below threshold)" (accepted; demo may show them as "model flag, weak rule support").
+- Outputs: `data/features.parquet`, `scores.parquet` (`score_alone`), `account_scores.parquet`, `reasons.parquet`, `counter_evidence.parquet`, `results/p2_score_summary.md` (top flag AC004066, p_mule 1.000, 5 codes). `tasks.py features` ≈ 5.5–6 min on full data, so the gate (p0 runs `tasks.py all`) takes ≈ 10 min.
+- Agent loop: builder → tester (6 faults: no identity code, repeat-counterparty fired for 77%, held-out label filter by luck, LightGBM non-deterministic, FAST_FORWARD 30d only, shared IDs not named) → builder 2 (6 regression tests) → targeted tester (no faults) ∥ reviewer (approved).
+- Known for P6: median 1,290 accounts/day at freeze+ in test months, but only 20 newly flagged/day (K = 40): count new alerts per day. 556 honest accounts at freeze+ in months 5–6 (372 regular, 89 slow_saver, 61 device_sharing).
+
 ### What is next
-1. **P2 (about 30 min behind; planned 22:00–00:00, P1 gated 22:32)**: `core/features.py`, `core/score.py`, `core/reasons.py`; gate p2. Lean loop: builder → one targeted tester round → reviewer.
-2. Then P3 → P4 → P6 on Track D; P5 after P4 (solo), Streamlit fallback if past 3:30 AM.
+1. **P3 (Track D, planned 00:00–02:00)**: `core/links.py`, `core/rings.py`; spine demo (split ring as pairs → one ring). Fill `sync_score` if `sync_timing` is built.
+2. Then P4 → P6 on Track D; P5 after P4 (solo), Streamlit fallback if past 3:30 AM.
 3. P6 notes (user decision): the attacker table gets a row "without identity features (account age, shared fingerprint, cohort)", because the generator makes mules young (median age 183 d vs ~1,000 d for honest accounts; an identity-only LightGBM reaches AUC 0.879).
 4. P3 / P4 / P6: filter `account_scores` to months 5-6 (or rebuild it from `scores` on test dates): 37.7% of strongest days fall in training months, where scores are in-sample.
 
@@ -220,6 +228,7 @@ The whole project should land in **about 180–200 commits**. Commit small: one 
 | P9 Submit | 2 | 190 |
 
 - Status after P1: 41 commits vs 33 target (+8: the tester/fix rounds). Within the ±10 band; keep P2 at about its 25.
+- Status after P2: 54 commits (incl. the gate commit) vs 58 target (−4). Within the band; P3 can split a little finer.
 - Check the running count with `git rev-list --count HEAD`; every gate report prints it next to the budget. If a gate finishes more than 10 commits off its cumulative target, adjust the next phases' granularity.
 - Every commit leaves the earlier phases' gates green (the current phase's tests may still be red mid-phase).
 - Messages: imperative, prefixed with the phase, e.g. `P3: add common_exit link edges via exit_ref index`. The phase's last commit is `P3: gate PASS` together with its report and the Progress row update.
