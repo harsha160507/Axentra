@@ -115,6 +115,16 @@ def test_full_spine_demo_written():
     text = require(RESULTS / "spine_demo.md").read_text(encoding="utf-8")
     assert "links off" in text.lower() and "links on" in text.lower()
     assert any(t in text for t in L.LINK_TYPES), "each link must print its reason"
+    import re
+    planted = re.search(r"Planted ring \*\*R\d+\*\*.*?: (\d+) accounts", text)
+    assert planted, "the planted ring line names the ring and its size"
+    n = int(planted.group(1))
+    off = re.search(rf"With links off the {n} accounts land in \*\*(\d+) separate rings\*\*", text)
+    assert off and int(off.group(1)) >= 2, "links off must leave the planted ring in pieces"
+    on = re.search(rf"All {n} accounts are in \*\*one ring, FR\d{{4}}\*\* \((\d+) accounts; (\d+) not in the planted ring\)",
+                   text)
+    assert on, "links on must put every planted account in one ring"
+    assert int(on.group(1)) == n + int(on.group(2))
 
 
 # ---- hand-built link world: each link type fires on its own trace, within its window ----
@@ -270,3 +280,67 @@ def test_stop_rule_keeps_out_a_node_growth_would_otherwise_add():
         assert ("x" in _region_of(regions, "s0")) is expect_in, f"steady={steady}"
         found = RG.find_rings(nodes, money, links)
         assert ("x" in set(found.account_id)) is expect_in, f"steady={steady}"
+
+
+def test_low_p_account_joins_only_on_a_strong_link():
+    """p = 0.10 (< 0.30) with no money edge: one strong link brings it in, one weak link does not."""
+    money = _money([("s0", "s1", 1000), ("s1", "s0", 1000)])
+    nodes = pd.concat([_nodes(["s0", "s1"]), _nodes(["y"], p=0.10, band="clear")], ignore_index=True)
+    strong = pd.DataFrame(_strong_link("s0", "y"))
+    assert "y" in _region_of(RG.grow_regions(nodes, money, strong), "s0")
+    weak = strong.iloc[:1]
+    assert not L.is_strong(weak.weight)
+    assert "y" not in _region_of(RG.grow_regions(nodes, money, weak), "s0")
+    assert "y" not in _region_of(RG.grow_regions(nodes, money, strong, use_links=False), "s0")
+
+
+def test_money_edge_below_5pct_share_not_followed():
+    """z (p 0.35, so the p gate passes) gets 1% of s0's flow: not followed. At ~9% it is.
+    z's own flow is dominated by an outside payer, so its edge back to s0 is < 5% too."""
+    nodes = pd.concat([_nodes(["s0", "s1"]), _nodes(["z"], p=0.35, band="monitor")], ignore_index=True)
+    empty = pd.DataFrame(columns=list(L.LINK_EDGE_COLUMNS))
+    for amount, expect_in in ((20, False), (200, True)):
+        money = _money([("s0", "s1", 1000), ("s1", "s0", 1000), ("s0", "z", amount), ("V9", "z", 100_000)])
+        share = amount / RG.account_flow(money)["s0"]
+        assert bool(share >= L.MONEY_EDGE_MIN_SHARE) is expect_in
+        regions = RG.grow_regions(nodes, money, empty)
+        assert ("z" in _region_of(regions, "s0")) is expect_in, amount
+
+
+def _two_cliques_touching():
+    a = [f"a{i}" for i in range(5)]
+    b = [f"b{i}" for i in range(5)]
+    rows = [(x, y, 1000) for grp in (a, b) for i, x in enumerate(grp) for y in grp[i + 1:]]
+    rows += [("a0", "h", 1000), ("h", "b0", 1000)]        # h touches both rings
+    nodes = _nodes(a + b + ["h"])
+    return nodes, _money(rows), a, b
+
+
+def test_leiden_deterministic_and_splits_rings_touching_through_one_node():
+    nodes, money, a, b = _two_cliques_touching()
+    empty = pd.DataFrame(columns=list(L.LINK_EDGE_COLUMNS))
+    regions = RG.grow_regions(nodes, money, empty)
+    assert len(regions) == 1, "growth reaches both cliques through h"
+    first = RG.split_regions(regions, money, None)
+    second = RG.split_regions(regions, money, None)
+    pd.testing.assert_frame_equal(first, second)
+    pd.testing.assert_frame_equal(RG.find_rings(nodes, money, empty), RG.find_rings(nodes, money, empty))
+    ring = dict(zip(first.account_id, first.ring_id))
+    assert len({ring[x] for x in a}) == 1 and len({ring[x] for x in b}) == 1
+    assert ring["a1"] != ring["b1"], "two rings touching through one node must split"
+
+
+def test_month_account_scores_ignores_train_months():
+    t = L.TEST_START
+    scores = pd.DataFrame([
+        {"account_id": "A", "scoring_date": t - pd.Timedelta(days=1), "p_mule": 0.99, "band": "escalate"},
+        {"account_id": "A", "scoring_date": t + pd.Timedelta(days=3), "p_mule": 0.40, "band": "monitor"},
+        {"account_id": "A", "scoring_date": t + pd.Timedelta(days=9), "p_mule": 0.20, "band": "clear"},
+        {"account_id": "B", "scoring_date": t - pd.Timedelta(days=30), "p_mule": 0.95, "band": "escalate"},
+        {"account_id": "C", "scoring_date": t, "p_mule": 0.70, "band": "freeze"},
+    ])
+    out = L.test_month_account_scores(scores).set_index("account_id")
+    assert set(out.index) == {"A", "C"}, "an account scored only in train months is not a candidate"
+    assert out.loc["A", "p_mule"] == pytest.approx(0.40)
+    assert out.loc["A", "scoring_date"] == t + pd.Timedelta(days=3)
+    assert out.loc["C", "band"] == "freeze"
