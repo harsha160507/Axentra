@@ -548,7 +548,7 @@ class _World:
         for bucket in ("small", "medium", "large"):
             lo, hi = cfg["rings"][bucket]["size"]
             sizes = np.arange(lo, hi + 1)
-            w = np.exp(-(sizes - lo) / 14.0) if bucket == "medium" else np.ones(len(sizes))
+            w = np.exp(-(sizes - lo) / 20.0) if bucket == "medium" else np.ones(len(sizes))
             for s in rng.choice(sizes, size=int(cfg["rings"][bucket]["count"]), p=w / w.sum()):
                 specs.append({"bucket": bucket, "size": int(s), "archetype": str(rng.choice(RING_PATTERNS)),
                               "evasions": [], "slow_level": None, "shared_traces": []})
