@@ -356,3 +356,76 @@ class _World:
         # small businesses paying suppliers and a few workers
         self.small_biz = self.take(_scaled(400, f, acc))
         mark(self.small_biz, "small_business", "business")
+
+    # ---- planted rings (B1.4) -------------------------------------------------------------------
+
+    def plan_rings(self) -> None:
+        """Ring sizes, archetypes, evasion flags and timing. Members are placed in `place_rings`."""
+        rng, cfg, f = self.rng, self.cfg, self.f
+        specs = []
+        for bucket in ("small", "medium", "large"):
+            lo, hi = cfg["rings"][bucket]["size"]
+            sizes = np.arange(lo, hi + 1)
+            w = np.exp(-(sizes - lo) / 7.0) if bucket == "medium" else np.ones(len(sizes))
+            for s in rng.choice(sizes, size=int(cfg["rings"][bucket]["count"]), p=w / w.sum()):
+                specs.append({"bucket": bucket, "size": int(s), "archetype": str(rng.choice(RING_PATTERNS)),
+                              "evasions": [], "slow_level": None, "shared_traces": []})
+        n = len(specs)
+        min_size = cfg["evasions"]["min_ring_size"]
+        not_large = [i for i in range(n) if specs[i]["bucket"] != "large"]
+
+        # held out: the trading_wash archetype and the split_clean evasion, months 5-6 only
+        tw = rng.choice(not_large, size=min(len(not_large), _scaled(30, f, 1)), replace=False)
+        for i in tw:
+            specs[i]["archetype"] = "trading_wash"
+        cand = [i for i in not_large if specs[i]["size"] >= min_size["split_clean"] and i not in set(tw.tolist())]
+        for i in rng.choice(cand, size=min(len(cand), _scaled(30, f, 1)), replace=False):
+            specs[i]["evasions"].append("split_clean")
+
+        # the other evasions, as independent flags
+        for s in specs:
+            big = s["size"] >= min_size["split_shared"]
+            if big and "split_clean" not in s["evasions"] and rng.random() < 0.3:
+                s["evasions"].append("split_shared")
+            if s["size"] >= min_size["two_banks"] and rng.random() < 0.35:
+                s["evasions"].append("two_banks")
+            if rng.random() < 0.35:
+                s["evasions"].append("multi_exit")
+            if rng.random() < 0.3:
+                s["evasions"].append("slow")
+        # every spine scenario must exist even in a tiny world
+        for ev in ("split_shared", "two_banks", "multi_exit", "slow"):
+            if not any(ev in s["evasions"] for s in specs):
+                ok = [s for s in specs if s["size"] >= min_size.get(ev, 0) and "split_clean" not in s["evasions"]
+                      and s["archetype"] != "trading_wash"]
+                ok[0]["evasions"].append(ev)
+
+        held_arch = set(cfg["held_out"]["archetypes"])
+        held_ev = set(cfg["held_out"]["evasions"])
+        from_month = int(cfg["held_out"]["from_month"])
+        for i, s in enumerate(specs):
+            s["evasions"] = [e for e in EVASIONS_ORDER if e in s["evasions"]]
+            if "slow" in s["evasions"]:
+                s["slow_level"] = str(rng.choice(SLOW_LEVELS))
+            if "split_shared" in s["evasions"]:
+                k = int(rng.integers(2, 5))
+                s["shared_traces"] = sorted(rng.choice(SPLIT_TRACES, size=k, replace=False).tolist(),
+                                            key=SPLIT_TRACES.index)
+            s["held_out"] = s["archetype"] in held_arch or bool(held_ev & set(s["evasions"]))
+            if s["held_out"]:
+                m = int(rng.choice(np.arange(from_month, self.months + 1)))
+            elif s["bucket"] == "large":
+                m = int(rng.integers(1, 4))
+            else:
+                m = int(rng.choice(np.arange(1, self.months + 1), p=[0.24, 0.2, 0.18, 0.16, 0.12, 0.10][: self.months]))
+            s["month_introduced"] = m
+            s["first_inflow_s"] = int(self.mb[m - 1] + rng.integers(0, 20 * DAY))
+            stop = rng.random() < 0.25 and m <= self.months - 2
+            s["end_s"] = int(min(self.T, s["first_inflow_s"] + rng.integers(60, 120) * DAY)) if stop else self.T
+            s["ring_id"] = f"R{i:03d}"
+            s["index"] = i
+        self.rings = specs
+
+
+EVASIONS_ORDER = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
+RARE_EMAIL_PATTERNS = ("first####@protonmail", "rand######@tempmail", "name.####@yandex", "xx#####@mailfence")
