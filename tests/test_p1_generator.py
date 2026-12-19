@@ -195,6 +195,27 @@ def test_attacker_no_txn_before_open_and_amounts_positive(small_world, scenario)
     assert all(t in kept for ids in out["rings"].txn_ids for t in ids)
 
 
+def _branch_bank_mismatches(world) -> int:
+    acc = world["accounts"]
+    return int(((acc.branch_id.str[0] != acc.bank) | (acc.onboarding_agent_id.str[0] != acc.bank)).sum())
+
+
+def test_branch_matches_bank(small_world):
+    assert _branch_bank_mismatches(small_world) == 0
+
+
+@pytest.mark.parametrize("seed", [3, 7])
+def test_attacker_branch_matches_bank(small_world, seed):
+    """A member moved to the other bank opens at a branch and with an agent of its new bank."""
+    from gen.attacker import SCENARIOS, apply_scenario
+    branches = {b: set(small_world["accounts"].loc[small_world["accounts"].bank == b, "branch_id"]) for b in "AB"}
+    for sc in SCENARIOS:
+        acc = apply_scenario(small_world, sc, seed=seed)["accounts"]
+        assert _branch_bank_mismatches({"accounts": acc}) == 0, sc
+        assert all(br in branches[b] for b, br in zip(acc.bank, acc.branch_id)), sc
+        assert (acc.onboarding_agent_id.str[4:7] == acc.branch_id.str[-3:]).all(), sc
+
+
 def test_attacker_split_clean_pairs_share_nothing(small_world):
     from gen.attacker import apply_scenario
     for seed in (3, 7):
@@ -238,4 +259,5 @@ def test_full_baseline_not_near_perfect(full_world):
 def test_full_planted_world_is_consistent(full_world):
     assert _txns_before_open(full_world) == 0
     assert (full_world["transactions"].amount > 0).all()
+    assert _branch_bank_mismatches(full_world) == 0
     assert _split_clean_crossings(full_world) == []
