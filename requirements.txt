@@ -6,6 +6,7 @@ faker>=30
 pyyaml>=6
 lightgbm>=4.5
 scikit-learn>=1.5
+scipy>=1.13           # sparse matrices for sync_timing
 statsmodels>=0.14
 networkx>=3.4
 python-igraph>=0.11
