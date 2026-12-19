@@ -1010,8 +1010,12 @@ class _World:
         fav = np.where(rng.random((self.N, 3)) < 0.6,
                        self.merch_retail[rng.integers(0, n_ret, (self.N, 3))],
                        self.merchants[rng.integers(0, len(self.merchants), (self.N, 3))])
+        # friends: anyone (mules have friends too), but a mule never pays another mule, so ring
+        # members only ever pay each other through the planted ring flow
         honest = self.honest_individuals()
-        friends = honest[rng.integers(0, len(honest), (self.N, 3))]
+        friends = ind[rng.integers(0, n, (self.N, 3))]
+        bad = (self.ring_of[:, None] >= 0) & (self.ring_of[friends] >= 0)
+        friends[bad] = honest[rng.integers(0, len(honest), bad.sum())]
         slot = rng.integers(0, 3, m)
 
         dst = np.empty(m, dtype=object)
