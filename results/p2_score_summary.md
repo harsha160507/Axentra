@@ -4,7 +4,7 @@
 - Trained on 643,074 rows dated up to 2026-04-30 (months 1-4 only; test starts 2026-05-01)
 - **Train AUC (months 1-4, account level): 0.980** (in-sample)
 - Test-month AUC (months 5-6, account level, info only, nothing tuned on it): 0.977
-- Runtime (score + reasons): 295s
+- Runtime (score + reasons): 224s
 
 ## Bands (one row per account, strongest day)
 
