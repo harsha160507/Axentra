@@ -292,6 +292,15 @@ def test_low_p_account_joins_only_on_a_strong_link():
     assert not L.is_strong(weak.weight)
     assert "y" not in _region_of(RG.grow_regions(nodes, money, weak), "s0")
     assert "y" not in _region_of(RG.grow_regions(nodes, money, strong, use_links=False), "s0")
+    # The p gate itself: a followable money edge (~26% of s0's flow) and no link keep y out at
+    # p 0.10, and let the same account in at p 0.35. Fails if the p >= 0.30 test is dropped.
+    empty = pd.DataFrame(columns=list(L.LINK_EDGE_COLUMNS))
+    money_y = _money([("s0", "s1", 1000), ("s1", "s0", 1000), ("s0", "y", 700)])
+    assert RG.account_flow(money_y)["s0"] and 700 / RG.account_flow(money_y)["s0"] >= L.MONEY_EDGE_MIN_SHARE
+    for p_y, expect_in in ((0.10, False), (0.35, True)):
+        nodes_y = pd.concat([_nodes(["s0", "s1"]), _nodes(["y"], p=p_y, band="clear", steady=False)],
+                            ignore_index=True)
+        assert ("y" in _region_of(RG.grow_regions(nodes_y, money_y, empty), "s0")) is expect_in, p_y
 
 
 def test_money_edge_below_5pct_share_not_followed():
