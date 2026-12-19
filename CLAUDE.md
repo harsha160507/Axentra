@@ -113,9 +113,15 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 - Known for P6: median 1,290 accounts/day at freeze+ in test months, but only 20 newly flagged/day (K = 40): count new alerts per day. 556 honest accounts at freeze+ in months 5–6 (372 regular, 89 slow_saver, 61 device_sharing).
 
 ### What is next
-1. **P3 (Track D, planned 00:00–02:00)**: `core/links.py`, `core/rings.py`; spine demo (split ring as pairs → one ring). Fill `sync_score` if `sync_timing` is built.
+0. **Generator fix: rented mules (user decision, 20 Dec ~00:10; do this BEFORE P3, ~30–40 min).** Why: mules are young (median 183 d vs ~1,000 d for honest accounts; account age alone AUC 0.73; identity-only LightGBM 0.879; 215 mules flagged before their ring's first inflow). That breaks the B1.3 matching rule ("only relational and behavioural signals separate them … fix the generator, not the model") and DETAILS line 13 (mule accounts are "often rented from … ordinary people"). Cause: `_cohort` reopens members 21–70 d before the first inflow (`gen/generator.py` ~656) and `open_before` pushes late openers back 7–120 d (~442).
+   - Generator (`gen/generator.py`, `gen/config.yaml` `rented_share: 0.5`): each ring member is **rented** (existing account, open date from the honest distribution, 1–5 y; no batch opening; no rare email template; shares the operator phone less often) or **fresh** (as today: cohort, young, shared devices). split_shared rings keep their shared traces on fresh members so the P3 spine demo still rejoins pairs.
+   - Attacker (`gen/attacker.py`): rebuilt members keep their rented/fresh flag; never make a rented member young.
+   - P1 tests (regression): account-age-only AUC ≤ ~0.65; rented mules' ages match honest accounts, fresh stay young; existing rules hold (no txn before open_date, split_clean pairs share nothing, B1.3 lookalikes, baseline AUC < 0.95).
+   - Rerun: `tasks.py data` → `tasks.py features` → `pytest -m "p1 or p2"` → `python tasks.py gate p2` (runs p0–p2). Update the P1/P2 "delivered" numbers here and add a Decision (rented vs fresh mules). Commits `P1:` / `P2:`, then push.
+   - Expected: test AUC falls from 0.986 (≈ 0.92–0.96), far fewer pre-inflow flags; rented mules should be caught by behaviour (dormancy burst, history change); `YOUNG_*` codes fire less, so filler share may rise.
+1. **P3 (Track D, planned 00:00–02:00, starts after item 0)**: `core/links.py`, `core/rings.py`; spine demo (split ring as pairs → one ring). Fill `sync_score` if `sync_timing` is built.
 2. Then P4 → P6 on Track D; P5 after P4 (solo), Streamlit fallback if past 3:30 AM.
-3. P6 notes (user decision): the attacker table gets a row "without identity features (account age, shared fingerprint, cohort)", because the generator makes mules young (median age 183 d vs ~1,000 d for honest accounts; an identity-only LightGBM reaches AUC 0.879).
+3. P6 notes (user decision): the attacker table gets a row "without identity features (account age, shared fingerprint, cohort)", because the generator makes mules young (median age 183 d vs ~1,000 d for honest accounts; an identity-only LightGBM reaches AUC 0.879). Keep it after the item 0 fix (the gap should shrink; report it either way).
 4. P3 / P4 / P6: filter `account_scores` to months 5-6 (or rebuild it from `scores` on test dates): 37.7% of strongest days fall in training months, where scores are in-sample.
 
 ## Build plan (timeline, IST)
