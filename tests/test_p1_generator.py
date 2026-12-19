@@ -259,12 +259,32 @@ def _check_rented_vs_fresh(world) -> None:
     assert rented.email_pattern.isin(G.RARE_EMAIL_PATTERNS).mean() < 0.05
 
 
+def _rented_vs_honest_pre_period(world) -> tuple[float, float]:
+    """(median pre_period_in ratio rented / honest regular individuals, ROC AUC of pre_period_in
+    alone for rented vs those honest accounts). Rented accounts keep the honest income-source mix."""
+    from sklearn.metrics import roc_auc_score
+    acc = world["accounts"]
+    honest = acc[~acc.is_mule & (acc.type == "individual") & (acc.archetype == "regular")]
+    rented = acc[acc.mule_kind == "rented"]
+    ratio = rented.pre_period_in.median() / honest.pre_period_in.median()
+    y = [0] * len(honest) + [1] * len(rented)
+    auc = roc_auc_score(y, pd.concat([honest.pre_period_in, rented.pre_period_in]))
+    return float(ratio), float(max(auc, 1 - auc))
+
+
+def test_rented_mules_have_honest_income(small_world):
+    ratio, auc = _rented_vs_honest_pre_period(small_world)
+    # small world (118 rented): tighter on the AUC than it looks; the old generator gave 0.93 / 0.549
+    assert 0.95 <= ratio <= 1.25 and auc <= 0.535, (ratio, auc)
+
+
 def test_mule_kind_is_ground_truth_only(small_world):
     from core import features as F
     assert "mule_kind" in G.GROUND_TRUTH_COLUMNS and "mule_kind" in F.FORBIDDEN_COLUMNS
-    for path in (G.ROOT / "core").glob("*.py"):
+    for path in [*(G.ROOT / "core").glob("*.py"), *(G.ROOT / "eval").glob("*.py")]:
         text = path.read_text(encoding="utf-8")
-        assert text.count("mule_kind") == (1 if path.name == "features.py" else 0), path.name
+        allowed = 1 if path.parent.name == "core" and path.name == "features.py" else 0
+        assert text.count("mule_kind") == allowed, path.name
 
 
 def test_rented_mules_look_like_honest_accounts_fresh_stay_young(small_world):
@@ -358,3 +378,9 @@ def test_full_rented_mules_look_like_honest_accounts_fresh_stay_young(full_world
 def test_full_account_age_alone_is_weak(full_world):
     auc = _age_only_auc(full_world)
     assert auc <= 0.65, f"account age alone separates mules (AUC {auc:.3f}): fix the generator"
+
+
+@pytest.mark.full
+def test_full_rented_mules_have_honest_income(full_world):
+    ratio, auc = _rented_vs_honest_pre_period(full_world)
+    assert 0.85 <= ratio <= 1.15 and auc <= 0.55, (ratio, auc)
