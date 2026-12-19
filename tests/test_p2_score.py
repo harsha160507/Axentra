@@ -111,3 +111,70 @@ def test_no_lookahead_in_features(small_world):
     a = full.set_index("account_id")[cols].sort_index()
     b = early.set_index("account_id")[cols].sort_index()
     pd.testing.assert_frame_equal(a, b)
+
+
+# --- regression tests (P2 tester round) -----------------------------------------------------
+
+
+def test_identity_codes_fire_and_cite_own_txns(small_reasons):
+    """Fault 1: the model's identity features (age, cohort, shared ids) have codes that fire."""
+    reasons, _ = small_reasons
+    assert {"YOUNG_IN_COHORT", "YOUNG_SHARED_ID"} <= set(R.REASON_CODES)
+    fired = reasons[reasons.fired & reasons.code.isin(["YOUNG_IN_COHORT", "YOUNG_SHARED_ID"])]
+    assert len(fired), "no identity code fired in the small world"
+    assert fired.text.str.contains(r"opened \d+ days ago \(p\d+ of same bank and type").all()
+    assert fired.txn_ids.map(len).gt(0).all()
+
+
+def test_repeat_counterparties_fires_only_at_p90(small_reasons):
+    """Fault 2: repeat-counterparty counter-evidence needs >= p90 of peers, not p50."""
+    _, ce = small_reasons
+    rep = ce[ce.check == "repeat_counterparties"]
+    pct = rep.detail.str.extract(r"p(\d+) of peers")[0].astype(float)
+    assert (pct[rep.fired] >= 90).all() and (pct[~rep.fired] <= 90).all()
+    assert rep.detail.str.contains("fires at >= p90").all()
+    assert rep.fired.mean() < 0.5
+
+
+def test_held_out_rings_never_train():
+    """Fault 3: held-out rings / trading_wash mules get no label, with or without `rings`."""
+    import numpy as np
+    accounts = pd.DataFrame({"account_id": ["A", "B", "C"], "is_mule": [True, True, False],
+                             "ring_id": ["R1", "R2", None], "archetype": ["trading_wash", "fan_out", "regular"]})
+    feats = pd.DataFrame({"account_id": ["A", "B", "C"], "scoring_date": pd.Timestamp("2026-03-01"),
+                          "in_30d": 1.0, "out_30d": 1.0})
+    y = S._train_labels(feats, accounts, None)
+    assert np.isnan(y[0]) and y[1] == 1 and y[2] == 0
+    rings = pd.DataFrame({"ring_id": ["R1", "R2"], "held_out": [False, True],
+                          "first_inflow_ts": pd.Timestamp("2026-01-01")})
+    y = S._train_labels(feats, accounts, rings)
+    assert np.isnan(y[0]) and np.isnan(y[1]) and y[2] == 0
+
+
+def test_lightgbm_is_deterministic():
+    """Fault 4: same data, same model on any machine / thread count."""
+    assert S.LGBM_PARAMS["deterministic"] is True and S.LGBM_PARAMS["force_row_wise"] is True
+
+
+def test_fast_forward_reads_strongest_window(small_features, small_scored, small_world):
+    """Fault 5: FAST_FORWARD fires when any delay window (not only 30d) is <= p5 of peers."""
+    rows, _ = R._context(small_features, small_scored.scores, small_world)
+    r = rows.head(2).copy()
+    r["median_delay_s_1d"], r["median_delay_s_1d_peer"] = 600.0, 0.01
+    r["median_delay_s_30d"], r["median_delay_s_30d_peer"] = 90000.0, 0.9
+    r["median_delay_s_7d"], r["median_delay_s_7d_peer"] = float("nan"), float("nan")
+    fired, strength, text = R._rules(r)["FAST_FORWARD"]
+    assert fired.all() and (strength > 0.98).all()
+    assert all("(1d window)" in t for t in text)
+
+
+def test_shared_fingerprint_text_names_the_ids(small_world, small_reasons):
+    """Fault 6: SHARED_FINGERPRINT (and YOUNG_SHARED_ID) name the shared device / IP ids."""
+    reasons, _ = small_reasons
+    acc = small_world["accounts"].set_index("account_id")
+    sh = reasons[reasons.code.isin(["SHARED_FINGERPRINT", "YOUNG_SHARED_ID"]) & reasons.fired]
+    assert len(sh)
+    assert not sh.text.str.contains("{ids}", regex=False).any()
+    for r in sh.itertuples():
+        own = set(acc.device_ids[r.account_id]) | set(acc.ip_prefixes[r.account_id])
+        assert any(k in r.text for k in own), r.text

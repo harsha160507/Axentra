@@ -15,6 +15,8 @@ import pandas as pd
 REASON_CODES = (
     "MANY_IN_FEW_OUT", "PASS_THROUGH", "FAST_FORWARD", "EXIT_DIVERSITY", "CASH_CRYPTO_EXIT",
     "COHORT_OPENING", "SHARED_FINGERPRINT", "DORMANT_BURST", "CROSS_BANK_LINK",
+    # extension of the B4.1 table (CLAUDE.md Decisions): the model's identity features
+    "YOUNG_IN_COHORT", "YOUNG_SHARED_ID",
 )
 COUNTER_EVIDENCE_CODE = "COUNTER_EVIDENCE_CHECKED"   # listed always, outside the 3-6 count
 COUNTER_EVIDENCE_CHECKS = ("billing_pattern", "repeat_counterparties", "payroll_regular", "passport")
@@ -24,6 +26,9 @@ MIN_CODES, MAX_CODES = 3, 6
 P_HIGH, P_LOW, P_TAIL, P_RARE = 0.95, 0.25, 0.05, 0.99
 FORWARDED_MIN, PASS_THROUGH_MIN = 0.8, 0.9
 DORMANT_IDLE_DAYS, DORMANT_RATIO = 30, 10
+P_YOUNG, P_ID = 0.25, 0.75          # identity codes: age <= p25 of same bank/type, cohort / sharing >= p75
+P_REPEAT = 0.90                     # repeat-counterparty counter-evidence: >= p90 of peers
+DELAY_WINDOWS = {"1d": 1, "7d": 7, "30d": 30}   # FAST_FORWARD reads its strongest window
 CITE_MAX = 5
 COLUMNS = ["account_id", "code", "strength", "txn_ids", "text", "fired"]
 
@@ -67,22 +72,30 @@ def _context(features, scores, tables):
                          ["account_id", "scoring_date", "account_age_days", "retained_ratio",
                           "cash_crypto_share", "repeat_counterparty_share"]].copy()
     delays = _delays(tx, accounts.account_id)
-    # median in->out delay per account over the 30 days before each date (peers included)
+    paired = delays.dropna(subset=["delay_s"])
+    # median in->out delay per account over the 1 / 7 / 30 days before each date (peers included)
+    dcols = [f"median_delay_s_{w}" for w in DELAY_WINDOWS]
     med = []
-    ts = delays.ts.to_numpy()
+    ts = paired.ts.to_numpy()
     for d in dates:
         d = pd.Timestamp(d)
-        m = (ts < d.to_datetime64()) & (ts >= (d - pd.Timedelta(days=30)).to_datetime64())
-        sub = delays.loc[m].dropna(subset=["delay_s"])
-        med.append(sub.groupby("acct").delay_s.median().rename("median_delay_s").reset_index()
-                   .rename(columns={"acct": "account_id"}).assign(scoring_date=d))
-    med = pd.concat(med, ignore_index=True) if med else pd.DataFrame(columns=["account_id", "scoring_date",
-                                                                                "median_delay_s"])
+        per = []
+        for w, days in DELAY_WINDOWS.items():
+            m = (ts < d.to_datetime64()) & (ts >= (d - pd.Timedelta(days=days)).to_datetime64())
+            per.append(paired.loc[m].groupby("acct").delay_s.median().rename(f"median_delay_s_{w}"))
+        med.append(pd.concat(per, axis=1).rename_axis("account_id").reset_index().assign(scoring_date=d))
+    med = pd.concat(med, ignore_index=True) if med else pd.DataFrame(columns=["account_id", "scoring_date", *dcols])
     peers = peers.merge(med, on=["account_id", "scoring_date"], how="left")
     g = peers.groupby(_peer_group(peers, accounts), sort=False)
-    for c in ("retained_ratio", "cash_crypto_share", "repeat_counterparty_share", "median_delay_s"):
+    for c in ("retained_ratio", "cash_crypto_share", "repeat_counterparty_share", *dcols):
         peers[f"{c}_peer"] = g[c].rank(pct=True, method="min")
-    rows = rows.merge(peers[["account_id", "scoring_date", "median_delay_s", *[c for c in peers if c.endswith("_peer")]]],
+    # account age vs every account of the same bank and type on that date (the peer group itself
+    # buckets age, so this one leaves the age bucket and income band out)
+    a = accounts.set_index("account_id")
+    peers["age_peer"] = peers.groupby([peers.scoring_date, peers.account_id.map(a.bank),
+                                       peers.account_id.map(a.type)], sort=False) \
+        .account_age_days.rank(pct=True, method="min")
+    rows = rows.merge(peers[["account_id", "scoring_date", *dcols, *[c for c in peers if c.endswith("_peer")]]],
                       on=["account_id", "scoring_date"], how="left")
     acc = accounts.set_index("account_id")
     rows["type"] = rows.account_id.map(acc.type)
@@ -112,12 +125,17 @@ def _rules(r: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray, list[str]
         (np.minimum(pt, 1) + (1 - rr)) / 2,
         [f"pass-through {a:.2f} ({w} window), retained balance p{b * 100:.0f} of peers"
          for a, w, b in zip(pt, pt_w, rr)])
-    dl = col("median_delay_s_peer", 1.0)
-    secs = r.median_delay_s.to_numpy(dtype=float)
+    # strongest window = the lowest peer percentile among the windows that had in->out pairs
+    wins = list(DELAY_WINDOWS)
+    dls = np.stack([col(f"median_delay_s_{w}_peer", 1.0) for w in wins])
+    secs_all = np.stack([r[f"median_delay_s_{w}"].to_numpy(dtype=float) for w in wins])
+    best = np.argmin(dls, axis=0)
+    dl = dls[best, np.arange(len(r))]
+    secs = secs_all[best, np.arange(len(r))]
     out["FAST_FORWARD"] = (
         dl <= P_TAIL, 1 - dl,
-        [f"median in->out delay {s / 3600:.1f} h, p{p * 100:.0f} of peers (lower = faster)" if s == s else
-         "no in->out pairs" for s, p in zip(secs, dl)])
+        [f"median in->out delay {s / 3600:.1f} h ({wins[b]} window), p{p * 100:.0f} of peers (lower = faster)"
+         if s == s else "no in->out pairs" for s, p, b in zip(secs, dl, best)])
     ed = col("exit_diversity_pct")
     business = r.type.isin(["business", "merchant"]).to_numpy() | (col("business_like_flows") >= 0.5)
     out["EXIT_DIVERSITY"] = (
@@ -136,7 +154,18 @@ def _rules(r: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray, list[str]
     fp, fn = col("shared_fp_undeclared_pct"), col("shared_fp_undeclared")
     out["SHARED_FINGERPRINT"] = (
         (fp >= P_RARE) & (fn > 0), np.where(fn > 0, fp, 0),
-        [f"shares identifiers with other accounts, p{p * 100:.0f} of peers" for p in fp])
+        [f"shares device/IP {{ids}} with other accounts, p{p * 100:.0f} of peers" for p in fp])
+    # identity extension: young for its bank and type, and opened in a cohort / sharing identifiers
+    age, ap = col("account_age_days"), col("age_peer", 1.0)
+    young = ap <= P_YOUNG
+    out["YOUNG_IN_COHORT"] = (
+        young & (co >= P_ID) & (cn > 0), np.where(cn > 0, ((1 - ap) + co) / 2, 0),
+        [f"opened {int(d)} days ago (p{y * 100:.0f} of same bank and type by age), {int(n)} other accounts "
+         f"opened within 14 days at the same branch or agent (p{p * 100:.0f})" for d, y, n, p in zip(age, ap, cn, co)])
+    out["YOUNG_SHARED_ID"] = (
+        young & (fp >= P_ID) & (fn > 0), np.where(fn > 0, ((1 - ap) + fp) / 2, 0),
+        [f"opened {int(d)} days ago (p{y * 100:.0f} of same bank and type by age), shares device/IP {{ids}} "
+         f"with other accounts (p{p * 100:.0f})" for d, y, p in zip(age, ap, fp)])
     idle, hc = col("dormancy_idle_days"), col("history_change")
     out["DORMANT_BURST"] = (
         (idle >= DORMANT_IDLE_DAYS) & (hc >= DORMANT_RATIO),
@@ -203,6 +232,7 @@ def _window_txns(o: pd.DataFrame, i: pd.DataFrame) -> list[str]:
 
 def _cite(code: str, acc: str, o: pd.DataFrame, i: pd.DataFrame, shared: dict) -> list[str]:
     """Transaction IDs that support `code` (the account is src or dst on each)."""
+    o0, i0 = o, i
     o, i = _recent(o), _recent(i)
     if code == "MANY_IN_FEW_OUT":
         return list(i.txn_id.tail(3)) + list(o.txn_id.tail(3))
@@ -221,13 +251,18 @@ def _cite(code: str, acc: str, o: pd.DataFrame, i: pd.DataFrame, shared: dict) -
         return list(o.dropna(subset=["exit_type"]).drop_duplicates("exit_type", keep="last").txn_id)
     if code == "CASH_CRYPTO_EXIT":
         return list(o[o.exit_type.isin(["cash", "crypto"])].nlargest(CITE_MAX, "amount").txn_id)
-    if code == "COHORT_OPENING":
-        both = pd.concat([o[["txn_id", "ts"]], i[["txn_id", "ts"]]]).sort_values("ts")
-        return list(both.txn_id.head(3))
-    if code == "SHARED_FINGERPRINT":
+    if code in ("COHORT_OPENING", "YOUNG_IN_COHORT"):
+        both = pd.concat([o0[["txn_id", "ts"]], i0[["txn_id", "ts"]]]).sort_values("ts")
+        return list(both.txn_id.head(3))               # the account's earliest txns in the window
+    if code in ("SHARED_FINGERPRINT", "YOUNG_SHARED_ID"):
         ids = shared.get(acc, set())
-        hit = o[o.device_id.isin(ids) | o.ip_prefix.isin(ids)]
-        return list(hit.txn_id.tail(CITE_MAX))
+        hit = o0[o0.device_id.isin(ids) | o0.ip_prefix.isin(ids)]
+        if not ids:
+            return []                                  # nothing nameable: the rule has no evidence
+        if len(hit) or code == "SHARED_FINGERPRINT":
+            return list(hit.txn_id.tail(CITE_MAX))     # txns made from the shared device / IP
+        both = pd.concat([o0[["txn_id", "ts"]], i0[["txn_id", "ts"]]]).sort_values("ts")
+        return list(both.txn_id.head(3))               # young account: its earliest txns
     if code == "DORMANT_BURST":
         both = pd.concat([o.loc[o.burst, ["txn_id", "amount"]], i.loc[i.burst, ["txn_id", "amount"]]])
         return list(both.nlargest(CITE_MAX, "amount").txn_id)
@@ -270,6 +305,10 @@ def reasons_for_all(features, scores, tables):
     txns = _Txns(tables["transactions"], delays, rows[["account_id", "scoring_date"]])
     shared = _shared_identifiers(tables["accounts"], rows[["account_id", "scoring_date"]]) \
         if rules["SHARED_FINGERPRINT"][1].max() > 0 else {}
+
+    def id_text(acc):
+        ids = sorted(shared.get(acc, ()))
+        return ", ".join(ids[:4]) + (f" (+{len(ids) - 4})" if len(ids) > 4 else "") if ids else "(none named)"
     recs = []
     for k, acc in enumerate(rows.account_id):
         o, i = txns.outs(acc), txns.ins(acc)
@@ -279,7 +318,7 @@ def reasons_for_all(features, scores, tables):
                 continue
             ids = _cite(code, acc, o, i, shared)
             if ids:
-                cands.append((bool(fired[k]), float(strength[k]), code, ids, text[k]))
+                cands.append((bool(fired[k]), float(strength[k]), code, ids, text[k].replace("{ids}", id_text(acc))))
         cands.sort(key=lambda c: (c[0], c[1]), reverse=True)
         chosen = [c for c in cands if c[0]][:MAX_CODES]
         for c in cands:
@@ -296,7 +335,7 @@ def reasons_for_all(features, scores, tables):
             for st_k, code, text in rest:
                 if len(chosen) >= MIN_CODES or not window:
                     break
-                chosen.append((False, st_k, code, window, f"{text}; window checked"))
+                chosen.append((False, st_k, code, window, f"{text.replace('{ids}', id_text(acc))}; window checked"))
         last = None
         for fired, s, code, ids, text in chosen:
             s = round(s, 3)
@@ -324,8 +363,9 @@ def counter_evidence_for_all(features, scores, tables):
         recs += [
             (x.account_id, "billing_pattern", blf >= 0.5,
              f"QR/card receipts {blf:.0%} of 30-day inflow (business billing if >= 50%)"),
-            (x.account_id, "repeat_counterparties", rp >= 0.5,
-             f"{rep:.0%} of activity with repeat counterparties, p{rp * 100:.0f} of peers (fires at >= p50)"),
+            (x.account_id, "repeat_counterparties", rp >= P_REPEAT,
+             f"{rep:.0%} of activity with repeat counterparties, p{rp * 100:.0f} of peers "
+             f"(fires at >= p{P_REPEAT * 100:.0f})"),
             (x.account_id, "payroll_regular", bool(x.payroll_regular == 1),
              "regular monthly salary-like inflow" if x.payroll_regular == 1 else "no regular salary-like inflow"),
             (x.account_id, "passport", bool(x.passport_weight > 0),
