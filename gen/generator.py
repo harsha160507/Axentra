@@ -279,3 +279,80 @@ class _World:
         self.ext_clients = np.array([f"CLI{h}" for h in _hex(rng, max(300, self.N // 40), 8)], dtype=object)
         self.ext_employers = np.array([f"EMP{h}" for h in _hex(rng, max(100, self.N // 100), 8)], dtype=object)
 
+
+    # ---- legit lookalikes (B1.3), assigned before anything else -------------------------------
+
+    def assign_lookalikes(self) -> None:
+        rng, f, la = self.rng, self.f, self.cfg["lookalikes"]
+        ent, acc = int(la["min_entities"]), int(la["min_accounts"])
+
+        def mark(idx, arch, atype="individual", group=-1):
+            self.arch[idx] = arch
+            self.atype[idx] = atype
+            self.group[idx] = group
+
+        # merchants: retail with repeat customers, dense cliques, and plain merchants
+        n_legit = int(self.cfg["merchants"]["legit"])
+        n_retail = max(acc, int(round(n_legit * 0.375)))
+        n_clique = max(acc, int(round(n_legit * 0.25)))
+        self.merch_retail = self.take(n_retail)
+        mark(self.merch_retail, "merchant_retail", "merchant")
+        self.cliques = []
+        left = n_clique
+        while left > 0:
+            k = int(min(left, rng.integers(6, 13)))
+            if left - k < 6 and self.cliques:          # never leave a clique smaller than 6
+                k = left
+            members = self.take(k)
+            mark(members, "merchant_clique", "merchant", len(self.cliques))
+            self.cliques.append(members)
+            left -= k
+        self.merch_generic = self.take(max(0, n_legit - n_retail - n_clique))
+        mark(self.merch_generic, "merchant", "merchant")
+        self.merchants = np.concatenate([self.merch_retail, *self.cliques, self.merch_generic])
+
+        # payroll employers (employees are picked from regular accounts later)
+        self.employers = self.take(_scaled(40, f, ent))
+        mark(self.employers, "payroll", "business")
+
+        # household expense sharing: 2-5 members, first member holds the shared pot
+        self.households = []
+        for g in range(_scaled(120, f, ent)):
+            members = self.take(int(rng.integers(2, 6)))
+            mark(members, "household", group=g)
+            home_ip = self.ip_pool[rng.integers(0, len(self.ip_pool))]
+            for i in members:
+                self.ips[i] = [home_ip] + self.ips[i][1:]
+            if rng.random() < 0.3:                       # a family tablet used by everyone
+                shared = f"D{_hex(rng, 1)[0]}"
+                for i in members:
+                    self.devices[i] = self.devices[i] + [shared]
+            self.households.append(members)
+
+        # payment aggregators connect unrelated merchants across banks
+        self.aggregators = self.take(_scaled(40, f, ent))
+        mark(self.aggregators, "aggregator", "business")
+        self.agg_clients = [rng.choice(self.merchants, size=int(rng.integers(8, 21)), replace=False)
+                            for _ in self.aggregators]
+
+        # innocent device sharing: families or shops sharing one phone and one connection
+        self.device_groups = []
+        for g in range(_scaled(150, f, ent)):
+            members = self.take(int(rng.integers(2, 5)))
+            mark(members, "device_sharing", group=g)
+            shared = f"D{_hex(rng, 1)[0]}"
+            ip = self.ip_pool[rng.integers(0, len(self.ip_pool))]
+            for i in members:
+                self.devices[i] = [shared] + self.devices[i][1:]
+                self.ips[i] = [ip] + self.ips[i][1:]
+            self.device_groups.append(members)
+
+        # slow savers: money in once or twice a month, out over the following weeks
+        self.savers = self.take(_scaled(500, f, acc))
+        mark(self.savers, "slow_saver")
+        self.saver_sources = [rng.choice(self.ext_people, size=int(rng.integers(1, 9)), replace=False)
+                              for _ in self.savers]
+
+        # small businesses paying suppliers and a few workers
+        self.small_biz = self.take(_scaled(400, f, acc))
+        mark(self.small_biz, "small_business", "business")
