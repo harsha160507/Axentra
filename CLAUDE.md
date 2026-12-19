@@ -142,6 +142,13 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 - API cases and payloads use tokens, never raw account IDs. API tests run on `Store.mock()`; its JSON shapes (docstrings in `api/store.py`) are the Track D ↔ Track U contract.
 - Accounts are scored daily in test months; `core.score.account_scores` collapses to one row per account (strongest day) for rings, join and the queue.
 - `K_join` comes from `AXENTRA_JOIN_KEY` (`.env`, never committed); tests use a fixed key.
+- P1 data contract (later phases rely on it):
+  - Account ids are neutral (`AC000123`); the bank is only in `accounts.bank`. Colluding merchants are **external** QR payees (`CM…`, not accounts); legit merchants are accounts (`type == merchant`).
+  - External ids: victims `V…`, ATMs `ATM…`, exchanges `EXn` (deposit ref in `exit_ref` as `EXn-<ref>`), wallets `WALn` (`WALn-<id>`), ring operator accounts `XO…`, suppliers `SUP…`, clients `CLI…`, employers `EMP…`, people `XP…`, billers `BILL…`.
+  - `exit_type`/`exit_ref` are set on every outflow from a bank account (bank_transfer ref = payee id; CARD purchases count as `merchant_qr`) and null when the payer is external. `device_id`/`ip_prefix` are the payer's, null for external payers.
+  - Extra ground-truth columns: `rings.bucket, slow_level, shared_traces, last_active_ts, txn_ids` (the ring's planted flow, for P6 money-not-recovered; never a feature); `victims.amount_per_payment, interval_days, still_paying` (fixed schedules, so the attacker keeps victims and amounts).
+  - `baseline_auc` leaves out mules of rings whose first inflow is after the months it scores (nobody can catch a ring before it exists); this makes the < 0.95 check stricter, not looser.
+  - Attacker: each eligible ring gets exactly that scenario's evasions; scenarios without `two_banks` put all members in one bank (scenario worlds' bank counts shift a little); `size_*`, `held_out_trading_wash` and `merchant_hub_*` return the planted world unchanged; `merchant_hub_*` eligibility is all False (those rows use lookalike merchants).
 
 ## Commands
 - `python tasks.py check | data [--small] | features | rings | join | eval | all | api | gate pN | status`
@@ -150,7 +157,8 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 
 ## Gotchas
 - `eval/` is a package name that shadows the builtin `eval` inside modules that `import eval`; always `from eval import x` / `import eval.metrics`.
-- `tests/test_p7_p8_release.py` greps shipped code for `NotImplementedError`: remove the `except NotImplementedError` in `gen.generator.main` when P1 lands.
+- `tests/test_p7_p8_release.py` greps shipped code for `NotImplementedError` (the `except` in `gen.generator.main` is gone since P1).
+- Since P1, `test_pipeline_runs_end_to_end_doing_nothing` (p0) runs `tasks.py all`, which regenerates the full data (about 1 min), so the p0 tests take 1-2 min.
 - The P0 gate passes with P1+ tests red: the gate only runs markers up to the phase being gated.
 - 40k accounts × daily scoring dates in months 5–6 is ~2.4M feature rows: vectorise in pandas, compute link edges only among candidates.
 
