@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# generated (regenerate with `python tasks.py all`); small committed sample lives in data/sample/
+# generated (regenerate with `python tasks.py all`; the small world goes to data/sample/), never committed
 /data/*.parquet
 /data/sample/*.parquet
 /results/p1_data_summary_small.md
