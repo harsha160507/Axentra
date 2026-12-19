@@ -1242,17 +1242,28 @@ def ring_flow(env, spec: dict, member_ids, victims: pd.DataFrame, rng: np.random
         if rng.random() < 0.3:
             kinds.append(str(rng.choice([x for x in EXIT_KINDS if x != kinds[0]])))
 
+    shared_exits = (not split) or "exits" in traces
+    # pairs that do not share exits draw ATMs and colluding merchants no other pair of the ring uses
+    # (crypto, wallet and operator refs are fresh random ids already)
+    taken: set = set()
+
+    def pick(pool, want):
+        free = pool if not taken else np.array([x for x in pool if x not in taken], dtype=object)
+        got = list(rng.choice(free, size=min(len(free), want), replace=False)) if len(free) else []
+        if not shared_exits:
+            taken.update(got)
+        return got
+
     def make_refs():
         return {
-            "atm": list(rng.choice(env.atms, size=int(rng.integers(1, 4)), replace=False)),
+            "atm": pick(env.atms, int(rng.integers(1, 4))),
             "crypto": [f"{rng.choice(env.exchanges)}-{h}" for h in _hex(rng, int(rng.integers(1, 3)), 12)],
             "wallet": [f"{rng.choice(env.wallets)}-{h}" for h in _hex(rng, int(rng.integers(1, 3)), 8)],
-            "qr": list(rng.choice(env.colluding, size=min(len(env.colluding), int(rng.integers(1, 3))), replace=False)),
+            "qr": pick(env.colluding, int(rng.integers(1, 3))),
             "op": [f"XO{h}" for h in _hex(rng, int(rng.integers(1, 4)), 9)],
         }
 
-    shared_exits = (not split) or "exits" in traces
-    ring_refs = make_refs()
+    ring_refs = make_refs() if shared_exits else None
     net_refs = [ring_refs if shared_exits else make_refs() for _ in nets]
 
     level = spec.get("slow_level") if "slow" in evs else None
@@ -1276,6 +1287,8 @@ def ring_flow(env, spec: dict, member_ids, victims: pd.DataFrame, rng: np.random
 
     def exit_from(acc, ts, amount, refs):
         kind = kinds[int(rng.integers(0, len(kinds)))]
+        if (kind == "cash" and not refs["atm"]) or (kind == "merchant_qr" and not refs["qr"]):
+            kind = "bank_transfer"                    # pool used up by the ring's other pairs
         ts += delay()
         if kind == "cash":
             c = int(min(math.ceil(amount / 20_000), 6))
