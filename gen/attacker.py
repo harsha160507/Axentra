@@ -113,6 +113,7 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
     # each account's first remaining (background) transaction, in seconds from month 1
     t_s = ((tx.ts - start).dt.total_seconds()).round().astype(np.int64)
     first_seen = pd.concat([t_s.groupby(tx.src_account).min(), t_s.groupby(tx.dst_account).min()]).groupby(level=0).min()
+    ip_pool = np.array(sorted({x for row in acc.ip_prefixes for x in row}), dtype=object)
 
     def day_floor(sec: int) -> np.datetime64:
         return np.datetime64(start + pd.Timedelta(seconds=sec // G.DAY * G.DAY), "ns")
@@ -125,6 +126,7 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
     open_date = acc.open_date.to_numpy().copy()
     branch = acc.branch_id.to_numpy(dtype=object).copy()
     agent = acc.onboarding_agent_id.to_numpy(dtype=object).copy()
+    email = acc.email_pattern.to_numpy(dtype=object).copy()
     changed_dev: list[int] = []
 
     v = victims.copy()
@@ -154,7 +156,8 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
         if "split_clean" in evs:                       # no trace shared across pairs
             for j in m:
                 devices[j] = [f"D{G._hex(rng, 1)[0]}"]
-                ips[j] = [f"{rng.integers(1, 224)}.{rng.integers(0, 256)}.{rng.integers(0, 256)}"]
+                ips[j] = [ip_pool[int(rng.integers(0, len(ip_pool)))]]
+                email[j] = G.common_email(rng) if rng.random() >= 0.01 else str(rng.choice(G.RARE_EMAIL_PATTERNS))
                 # opened before the ring's first inflow and before anything the account already did
                 anchor = min(first_s, int(first_seen.get(ids[j], first_s)))
                 days = int(rng.integers(30, 5 * 365))
@@ -162,10 +165,11 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
                 br = int(rng.integers(0, 40))
                 branch[j] = f"{bank[j]}-BR{br:03d}"
                 agent[j] = f"{bank[j]}-AG{br:03d}{rng.integers(0, 3)}"
+            G.separate_pairs(nets, devices, ips, email, ip_pool, rng)
             changed_dev.extend(m.tolist())
         if "devices" in traces:
             d = f"D{G._hex(rng, 1)[0]}"
-            ip = f"{rng.integers(1, 224)}.{rng.integers(0, 256)}.{rng.integers(0, 256)}"
+            ip = ip_pool[int(rng.integers(0, len(ip_pool)))]
             for net in nets:
                 j = net[0]
                 devices[j] = [d] + [x for x in devices[j] if x != d]
@@ -191,6 +195,7 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
     acc["open_date"] = open_date
     acc["branch_id"] = branch
     acc["onboarding_agent_id"] = agent
+    acc["email_pattern"] = email
 
     # as in the generator, no money moves through an account before it was opened: a cohort
     # member's background rows from before its (new) opening day are dropped
