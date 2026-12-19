@@ -1,0 +1,186 @@
+# Axentra: FIN06 Cross-Bank Mule Network Detection
+
+HACKDAY 2.0, track FinTech / fraud, problem **FIN06**. 24-hour hackathon: started 19 Dec 2026 10:00 IST, submission closes about **20 Dec 10:00 IST** (check the form). Code freeze **6:30 AM**.
+
+- Full spec: [DETAILS.md](DETAILS.md) (from solution draft v5; **wins** if anything here disagrees). Schedule: [BUILD_PHASES.md](BUILD_PHASES.md).
+- `FIN06_..._v2.docx` and `v3axcentra.docx` are **older drafts** (4 banks, rings to 300, no passport, etc.). Do not build from them.
+- This file is the working brief: problem, solution, novelty, phase plan with tests and gates, progress, what is next.
+
+## Problem statement
+
+Money mules are bank accounts that receive stolen money and pass it on until it is cashed out; a group working together is a **mule ring**. A ring spans banks, so each bank sees only a fragment, and a restaurant, a salary account or a wholesaler can look exactly like that fragment. Banks may not hand each other customer lists. Ring operators adapt on purpose:
+
+1. **Split** the ring into 2-account networks that never pay each other, or spread it across banks.
+2. **Cash out many ways**: QR, ATM/branch, crypto, wallets.
+3. **Slow down** to days/weeks/months so "in-and-out within minutes" rules never fire.
+4. **Any size**, 3 to 100 accounts.
+
+**Problem:** detect mule rings across a boundary banks may not dissolve, against an opponent that changes shape on purpose, without freezing honest customers.
+
+**Users:** a bank fraud analyst with ~400 alerts each morning who must pick the 3 worth an hour and defend each hold; and the customer held by mistake (the reversal path exists for her).
+
+## Solution (what we build)
+
+Two simulated banks run a joint system, neither exposing its customer list:
+
+1. **Shape-free account scoring**: pass-through, retained balance, forwarded share, exit diversity, dormancy burst, history change, peer percentiles at 1h/1d/7d/30d. No fixed count, size or time limit. LightGBM → `p_mule` → bands clear / monitor / freeze / escalate.
+2. **Link edges** connect accounts that never pay each other through traces one operator leaves: common source (victim), common exit, shared fingerprint, opening cohort, synchronised timing. They rejoin split rings.
+3. **Rings grow from seeds** along money edges and strong links, stop where evidence stops, then Leiden splits regions into rings. Ring score is normalised (does not grow with size).
+4. **Cross-bank join on HMAC tokens**, sharing only accounts above a threshold; the **disclosure budget curve** measures rings caught vs customers shared.
+5. **Merchant passport**: a steady shop's own bank vouches for it, link weights through it ×0.4, withdrawn on behaviour change.
+6. **Reasons, not just a score**: 3 to 6 reason codes per flag, each citing transaction IDs, plus the counter-evidence checked.
+7. **Way back**: maker-checker hold, customer challenge, reversal recorded and sent to the other bank.
+8. **Adaptive attacker**: re-runs every planted ring under each evasion and reports what each costs.
+
+All on synthetic data: 2 banks, 40,000 accounts, ~2.4M transactions over 6 months, 264 planted rings.
+
+## Novelty
+
+| Novel part | Why it matters |
+|---|---|
+| Link edges that rejoin split networks | A ring cut into pairs is rejoined via shared victims, exits, devices, onboarding, timing; each link says why |
+| Size-free and speed-free ring detection | No rule assumes ring size or speed; seeds grow, ring score does not grow with size |
+| Disclosure budget curve | Privacy as a number: "we catch X% of rings while sharing Y% of customers" |
+| Merchant passport as weighted counter-evidence | Fixes join false positives without becoming a blanket pass |
+| What a missed ring costs | Money not recovered, victims still paying, not just precision/recall |
+| Evaluation against an adaptive attacker | Answers "you planted the rings yourself": the rings fight back with 4 evasions |
+
+**Pitch:** a mule operator who splits the ring, slows it down, cashes out several ways and picks any size from 3 to 100 is still caught, across two banks joined without either exposing its customer list, and we measure what each evasion costs us.
+
+**The spine (never cut):** link edges (P3), disclosure budget curve (P4), attacker table (P6), plus the baseline comparison.
+
+## Development model: phase-gated V-model
+
+Each phase is one SDLC cycle. Acceptance tests were written **before** the code (P0), from DETAILS.md, so every phase starts red and is done only when its gate is green.
+
+1. **Requirements**: the phase's DETAILS.md sections + its "done when" (table below).
+2. **Design / contract**: module signatures and constants already exist as stubs (`raise NotImplementedError("phase N: ...")`). Change a signature only together with its test, and record it under Decisions.
+3. **Build**: replace the stubs. Fast loop: `pytest -m "pN and not full"` (small world, seconds to a minute).
+4. **Produce the result**: run the phase's pipeline step on full data; it writes the phase artifact (table below).
+5. **Gate**: `python tasks.py gate pN` runs tests for **this phase and every earlier one** (regression), checks the artifacts exist, writes `results/reports/pN.md` and prints it. PASS or FAIL, nothing in between.
+6. **Record**: update Progress below (status, test counts, the headline number from the artifact), commit.
+
+Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also carry `full` and **fail** (never skip) when data is missing. Small-world fixtures in `tests/conftest.py` build the pipeline once per session from `gen/config.yaml` `scales.small` (2,500 accounts, 25 rings).
+
+## Progress
+
+| Phase | Serves | Status | Tests (file) | Result shown at the gate |
+|---|---|---|---|---|
+| P0 Setup | all | **In progress** (structure, config, contracts, tests, gate runner, this file done 19 Dec 19:40; venv + deps + Vite + gate pending) | `test_p0_setup.py` | `results/p0_env.md`: package versions, Leiden or Louvain fallback, UI scaffold |
+| P1 Generator + attacker | all | Not started | `test_p1_generator.py` | `results/p1_data_summary.md`: counts vs B1.1, rings per bucket/evasion, txns/account/month, **baseline AUC < 0.95** |
+| P2 Features, score, reasons | all | Not started | `test_p2_score.py` | `results/p2_score_summary.md`: band counts, train AUC, top flag with its 3–6 reason codes and txn IDs |
+| P3 Edges, growth, Leiden | **link edges** | Not started | `test_p3_rings.py` | `results/spine_demo.md`: one split_shared ring, links off (pairs) vs on (one ring), each link's type + evidence |
+| P4 Join, disclosure, passport | **disclosure curve** | Not started | `test_p4_xbank.py` | `results/disclosure_curve.png/.csv` + headline sentence; alone vs joined score counts |
+| P5 API + UI | demo | Not started | `test_p5_api.py` | `results/p5_api_smoke.md`: every endpoint's status + sample; maker-checker 409; UI demo path |
+| P6 Evaluation | **attacker table** | Not started | `test_p6_eval.py` | `metrics.csv`, `attacker_table.csv`, `crossbank_table.csv` with intervals; baseline gap |
+| P7 Freeze | all | Not started | `test_p7_p8_release.py` (p7) | `results/p7_clean_run.md`: `tasks.py all` from clean, timings; no stubs left |
+| P8 Submission | submit | Not started | `test_p7_p8_release.py` (p8) | README with real numbers; 7-slide PPT; backup video |
+| P9 Submit | submit | Not started | (checklist) | form submitted with problem ID FIN06 |
+
+### What has been done (19 Dec, P0 so far)
+- Read DETAILS.md (v5 spec), BUILD_PHASES.md and the v2/v3 drafts; repo laid out at this folder's root per DETAILS A7 (`gen/ core/ xbank/ eval/ api/ ui/ ui_fallback/ data/ results/ tests/ tools/`).
+- `gen/config.yaml`: B1.1 numbers (`full`) + a `small` test scale, seed `20261219`, split and held-out rules, min ring size 4 for split/two-bank.
+- Real already: `gen.generator.load_config`, `eval/split.py` (month arithmetic, train 1–4 / test 5–6), `core.score.band_of` + cut-offs, `core.links.combined_strength` / `is_strong` + weights. Everything else is a typed stub naming its phase.
+- Tests for **every** phase written up front (74 test functions, ~95 cases with parameters, P0–P8; none run yet: packages not installed). `tasks.py` (Windows-friendly runner, `Makefile` wraps it), `tools/phase_report.py` (gates + reports), `requirements.txt`, `pyproject.toml` (markers), `.gitignore`, `.env.example`.
+- Not done yet: `.venv`, package install, Vite scaffold, P0 gate run, `git init`.
+
+### What is next
+1. **Finish P0 (by 20:00):**
+   ```
+   py -3.13 -m venv .venv && .venv\Scripts\activate
+   pip install -r requirements.txt
+   python -c "import leidenalg"            # if this fails: Louvain fallback, note it under Decisions
+   npm create vite@latest ui -- --template react && cd ui && npm i react-force-graph-2d recharts
+   python tasks.py gate p0                 # must PASS (P1+ tests stay red: expected)
+   git init && git add . && git commit -m "P0: setup"
+   ```
+2. **P1 (20:00–22:00)**: generator (lookalikes first, then background, then rings + evasions), attacker `eligible`/`apply_scenario`, `eval.baseline.baseline_auc`; `python tasks.py data` must also write `results/p1_data_summary.md`. Gate p1. If AUC ≥ 0.95, fix the generator, not the model.
+3. Then P2 → P3 → P4 → P6 on Track D; P5 on Track U in parallel (solo: P5 after P4, Streamlit fallback if past 3:30 AM).
+
+## Build plan (timeline, IST)
+
+| Time | Track D (data, model) | Track U (API, UI, slides) | Checkpoint |
+|---|---|---|---|
+| 19:20–20:00 | P0 | P0 | gate p0 |
+| 20:00–22:00 | P1 generator + attacker | P5a UI shell on `Store.mock()` JSON | **CP1** data + baseline < 0.95 |
+| 22:00–00:00 | P2 features, score, reasons | P5a queue + evidence panel | **CP2** every flag has codes |
+| 00:00–02:00 | P3 edges, growth, Leiden | P5b ring view, toggles | **CP3** split ring rejoins |
+| 02:00–03:30 | P4 tokens, join, disclosure, passport | P5c API on real files | **CP4** disclosure curve |
+| 03:30–05:30 | P6 evaluation tables | P5d attacker + cost panels, cases | **CP5** 3 tables, one run |
+| 05:30–06:30 | P7 clean `tasks.py all`, fixes | P7 demo run ×2 | **CP6** code freeze |
+| 06:30–08:30 | P8 README, numbers into slides | P8 PPT (7 slides), video | |
+| 08:30–09:30 | P9 submit | | 30 min spare |
+
+### Phase details
+
+| Phase | Files | DETAILS | Done when | If late |
+|---|---|---|---|---|
+| P1 | `gen/generator.py`, `gen/attacker.py`, `eval/baseline.py` (AUC only) | B1, B8.4 | 4 parquet tables; counts match; evasion and held-out rules; baseline AUC < 0.95 on months 1–4 | halve to 20,000 accounts |
+| P2 | `core/features.py`, `core/score.py`, `core/reasons.py` | B2, B4 | `features.parquet`, `scores.parquet`; every freeze+ account has 3–6 codes citing its own txn IDs; trained on months 1–4 only | 1d and 30d windows only |
+| P3 | `core/links.py`, `core/rings.py` | B3, B7 | spine demo: split ring as pairs (links off) → one ring (links on), each link printing its reason | skip `sync_timing` |
+| P4 | `xbank/tokens.py`, `join.py`, `disclosure.py`, `passport.py` | B5, B6 | curve plotted; `score_alone` + `score_joined` for all 40k; headline sentence | cut passport ("designed, not built") |
+| P5 | `api/main.py`, `api/store.py`, `api/cases.py`, `ui/` | B9, B10, B11 | endpoints on real results; approve by same user → 409; 3-minute demo clicks through | Streamlit + pyvis in `ui_fallback/` |
+| P6 | `eval/metrics.py`, `baseline.py`, `attacker_table.py`, `crossbank_table.py` | B8 | 3 tables + slider frames from one command; Wilson intervals; < 30 units = count | keep plain, split shared/clean, two banks, multi-exit, slowed, combined |
+| P7 | all | B12 | `tasks.py all` from clean checkout; no stubs left; demo ×2 with timer | crash fixes only after 6:30 |
+| P8 | `README.md`, PPT, video | A1–A3, C1, C2 | README sections + real numbers; 7 slides in mandated order | — |
+
+**Cut list (only when a checkpoint is missed, in order):** reversal animations (keep event + notice) → merchant passport → held-out archetype/evasion → `sync_timing` → React UI (Streamlit) → halve dataset. **Never cut:** link edges, disclosure curve, attacker table, baseline comparison.
+
+## Key numbers (from DETAILS.md Part B)
+
+- **World:** Bank A 24,000 / Bank B 16,000; 6 months; ~10 txns/account/month (~2.4M); rings 130 × 3–5, 130 × 6–20, 4 × 50–100 (~2,380 mules); 1,200 legit + 40 colluding merchants; 300 ATMs, 6 exchanges, 4 wallets. Lookalikes (each ≥ 300 accounts or 30 entities): payroll, household, merchant_retail, merchant_clique, aggregator, device_sharing, slow_saver, small_business. Rings and lookalikes matched on degree, volume, channel mix.
+- **Evasions:** `split_shared`, `split_clean` (held out, from month 5), `two_banks`: ring size ≥ 4 only; `multi_exit`, `slow` (days/weeks/months): any size; `trading_wash` archetype held out, months 5–6 only.
+- **Split:** train/tune months 1–4, test 5–6; nothing tuned on 5–6. Own-history baseline = months 1–2 + synthetic pre-period.
+- **Bands:** clear < 0.30 ≤ monitor < 0.60 ≤ freeze < 0.85 ≤ escalate. Actioned = freeze/escalate. Alert budget K = 40/day.
+- **Links:** common_source 0.35, common_exit 0.35, shared_fingerprint 0.30, opening_cohort 0.15, sync_timing 0.25 (corr ≥ 0.8 over ≥ 7 days); combined `1 − Π(1 − w)`; strong ≥ 0.55. Only among candidates (≥ 0.30) + 1-hop money neighbours, via inverted indexes. Never parallel to a money edge.
+- **Growth:** seeds band ≥ monitor; follow money edges ≥ 5% of flow or strong links; add if score ≥ 0.30 or link ≥ 0.55; stop at clear AND (steady_history OR passport OR payroll_regular). Leiden `ModularityVertexPartition`, fixed seed. Ring score = 0.5 mean p + 0.3 forwarded share + 0.2 mean inner link strength.
+- **Join:** token = HMAC-SHA256(K_join, account_id) hex[:32]; matching service never holds K_join. Crosses per token: band, reason code names, link evidence refs, passport claim only. Sweep thresholds 0.9 → 0.1.
+- **Passport:** ≥ 3 months steady retail, repeat share ≥ p50, KYC, no inflow from freeze+; ×0.4 on links through it; withdrawn on freeze+ inflow or repeat share < p25; rescoring forward only.
+- **Metrics targets (test months):** precision (freeze) ≥ 0.85, ring detection ≥ 0.70, account recall ≥ 0.70, FPR ≤ 1%, genuine touched ≤ 20 / 10k, baseline gap > 0. Wilson 95%; < 30 units → count. 12 min per review.
+- **Cases:** `flagged → hold_requested → held → challenged → reversed | upheld`; approver ≠ requester; reversal notice (token + case_id) to the other bank.
+
+## Decisions (do not relitigate)
+- Python 3.13 in `.venv` (3.14 is the machine default but lightgbm / python-igraph / leidenalg wheels may lag).
+- `tasks.py` is the orchestrator because this Windows machine has no `make` (`mingw32-make` exists; the `Makefile` just calls `tasks.py`). "`make all`" in the docs = `python tasks.py all`.
+- Repo root is this folder (DETAILS A7's `fin06/` = here).
+- Passport: the ×0.4 multiplier is the rule; B3.2's "0.15 for common_exit through a passport merchant" is that rounded (0.35 × 0.4 = 0.14).
+- Reason code `COUNTER_EVIDENCE_CHECKED` is listed always and does **not** count toward the 3–6 codes.
+- API cases and payloads use tokens, never raw account IDs. API tests run on `Store.mock()`; its JSON shapes (docstrings in `api/store.py`) are the Track D ↔ Track U contract.
+- Accounts are scored daily in test months; `core.score.account_scores` collapses to one row per account (strongest day) for rings, join and the queue.
+- `K_join` comes from `AXENTRA_JOIN_KEY` (`.env`, never committed); tests use a fixed key.
+
+## Commands
+- `python tasks.py check | data [--small] | features | rings | join | eval | all | api | gate pN | status`
+- `pytest -m "pN and not full"`: fast phase loop. `pytest -m pN`: incl. full-data checks.
+- `uvicorn api.main:app --reload` (port 8000); `cd ui && npm run dev`.
+
+## Gotchas
+- `eval/` is a package name that shadows the builtin `eval` inside modules that `import eval`; always `from eval import x` / `import eval.metrics`.
+- `tests/test_p7_p8_release.py` greps shipped code for `NotImplementedError`: remove the `except NotImplementedError` in `gen.generator.main` when P1 lands.
+- The P0 gate passes with P1+ tests red: the gate only runs markers up to the phase being gated.
+- 40k accounts × daily scoring dates in months 5–6 is ~2.4M feature rows: vectorise in pandas, compute link edges only among candidates.
+
+## Commit plan (target: 180–200 commits for the whole project)
+
+The whole project should land in **about 180–200 commits**. Commit small: one logical change per commit (a function, a test fix, a UI component, a config tweak, a doc section), never a whole phase in one commit. Never pad with empty or cosmetic commits to hit the number; if a phase runs under budget, split real work finer, not fake it.
+
+| Phase | Commit budget | Cumulative |
+|---|---|---|
+| P0 Setup | 8 | 8 |
+| P1 Generator + attacker | 25 | 33 |
+| P2 Features, score, reasons | 25 | 58 |
+| P3 Edges, growth, Leiden | 25 | 83 |
+| P4 Join, disclosure, passport | 20 | 103 |
+| P5 API + UI | 40 | 143 |
+| P6 Evaluation | 20 | 163 |
+| P7 Freeze | 10 | 173 |
+| P8 Submission materials | 15 | 188 |
+| P9 Submit | 2 | 190 |
+
+- Check the running count with `git rev-list --count HEAD`; every gate report prints it next to the budget. If a gate finishes more than 10 commits off its cumulative target, adjust the next phases' granularity.
+- Every commit leaves the earlier phases' gates green (the current phase's tests may still be red mid-phase).
+- Messages: imperative, prefixed with the phase, e.g. `P3: add common_exit link edges via exit_ref index`. The phase's last commit is `P3: gate PASS` together with its report and the Progress row update.
+
+## Repo rules
+- Never commit `.env`, generated parquet, or anything with a real person's data (all data is synthetic).
+- No AI/tool attribution in commits, code or docs.
