@@ -222,6 +222,90 @@ def test_attacker_split_clean_pairs_share_nothing(small_world):
         assert _split_clean_crossings(apply_scenario(small_world, "split_clean", seed=seed)) == []
 
 
+# ---- rented vs fresh mules (B1.3 matching rule, DETAILS line 13) ----
+
+def _age_only_auc(world) -> float:
+    """ROC AUC of account age alone (younger = more suspicious) at the end of month 4, with the
+    baseline's months 1-4 labels (mules of rings not started yet left out)."""
+    import numpy as np
+    from sklearn.metrics import roc_auc_score
+    from eval.baseline import _labels
+    acc = world["accounts"]
+    y = _labels(world, (1, 2, 3, 4)).reindex(acc.account_id).to_numpy()
+    age = (pd.Timestamp("2026-05-01") - acc.open_date).dt.days.to_numpy()
+    keep = ~np.isnan(y) & (age >= 0)
+    return float(roc_auc_score(y[keep], -age[keep]))
+
+
+def _ages_at_start(world) -> dict:
+    acc = world["accounts"]
+    age = (pd.Timestamp("2026-01-01") - acc.open_date).dt.days
+    return {"honest": age[~acc.is_mule], "rented": age[acc.mule_kind == "rented"],
+            "fresh": age[acc.mule_kind == "fresh"]}
+
+
+def _check_rented_vs_fresh(world) -> None:
+    acc = world["accounts"]
+    assert set(acc.loc[acc.is_mule, "mule_kind"]) == set(G.MULE_KINDS)
+    assert acc.loc[~acc.is_mule, "mule_kind"].isna().all()
+    ages = _ages_at_start(world)
+    honest = ages["honest"].median()
+    # rented accounts are ordinary customers' accounts: open 1-5 years, honest-like median age
+    assert ages["rented"].min() >= G.RENTED_MIN_AGE_DAYS
+    assert 0.75 <= ages["rented"].median() / honest <= 1.35, (ages["rented"].median(), honest)
+    # fresh accounts are opened for the ring and stay young
+    assert ages["fresh"].median() < 0.25 * honest, (ages["fresh"].median(), honest)
+    rented = acc[acc.mule_kind == "rented"]
+    assert rented.email_pattern.isin(G.RARE_EMAIL_PATTERNS).mean() < 0.05
+
+
+def test_mule_kind_is_ground_truth_only(small_world):
+    from core import features as F
+    assert "mule_kind" in G.GROUND_TRUTH_COLUMNS and "mule_kind" in F.FORBIDDEN_COLUMNS
+    for path in (G.ROOT / "core").glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert text.count("mule_kind") == (1 if path.name == "features.py" else 0), path.name
+
+
+def test_rented_mules_look_like_honest_accounts_fresh_stay_young(small_world):
+    _check_rented_vs_fresh(small_world)
+
+
+def test_account_age_alone_is_weak(small_world):
+    # small world: one large ring of 50-60 members dominates, so a looser bound than full data
+    assert _age_only_auc(small_world) <= 0.70
+
+
+def test_split_shared_pairs_each_keep_a_fresh_member(small_world):
+    acc, rings = small_world["accounts"], small_world["rings"]
+    kind = acc.set_index("account_id").mule_kind
+    ss = rings[rings.evasions.apply(lambda e: "split_shared" in list(e))]
+    assert len(ss)
+    for r in ss.itertuples():
+        mem = sorted(acc.loc[acc.ring_id == r.ring_id, "account_id"])
+        for net in G.ring_networks(mem, ["split_shared"]):
+            assert (kind[list(net)] == "fresh").any(), (r.ring_id, net)
+
+
+@pytest.mark.parametrize("scenario", ["split_shared", "split_clean", "two_banks", "all_evasions"])
+@pytest.mark.parametrize("seed", [3, 7])
+def test_attacker_keeps_mule_kind_and_never_makes_rented_young(small_world, scenario, seed):
+    from gen.attacker import apply_scenario
+    out = apply_scenario(small_world, scenario, seed=seed)
+    before = small_world["accounts"].set_index("account_id")
+    after = out["accounts"].set_index("account_id")
+    pd.testing.assert_series_equal(after.mule_kind, before.mule_kind)
+    rented = before.index[before.mule_kind == "rented"]
+    # a rented account already predates the ring, so it keeps its own opening date and branch
+    pd.testing.assert_series_equal(after.open_date[rented], before.open_date[rented])
+    moved = after.bank[rented] != before.bank[rented]
+    same = rented[~moved.to_numpy()]
+    pd.testing.assert_series_equal(after.branch_id[same], before.branch_id[same])
+    # and never picks up the throwaway email template
+    rare_after = after.email_pattern[rented].isin(G.RARE_EMAIL_PATTERNS).sum()
+    assert rare_after <= before.email_pattern[rented].isin(G.RARE_EMAIL_PATTERNS).sum()
+
+
 # ---- full data (gate) ----
 
 @pytest.mark.full
@@ -261,3 +345,16 @@ def test_full_planted_world_is_consistent(full_world):
     assert (full_world["transactions"].amount >= 1).all()
     assert _branch_bank_mismatches(full_world) == 0
     assert _split_clean_crossings(full_world) == []
+
+
+@pytest.mark.full
+def test_full_rented_mules_look_like_honest_accounts_fresh_stay_young(full_world):
+    _check_rented_vs_fresh(full_world)
+    kinds = full_world["accounts"].mule_kind.value_counts()
+    assert 0.35 <= kinds["rented"] / kinds.sum() <= 0.6
+
+
+@pytest.mark.full
+def test_full_account_age_alone_is_weak(full_world):
+    auc = _age_only_auc(full_world)
+    assert auc <= 0.65, f"account age alone separates mules (AUC {auc:.3f}): fix the generator"
