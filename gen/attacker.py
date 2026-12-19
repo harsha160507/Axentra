@@ -127,6 +127,9 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
     branch = acc.branch_id.to_numpy(dtype=object).copy()
     agent = acc.onboarding_agent_id.to_numpy(dtype=object).copy()
     email = acc.email_pattern.to_numpy(dtype=object).copy()
+    # rented / fresh is kept: a rented member is never reopened young, never joins a cohort
+    kind = (acc.mule_kind.to_numpy(dtype=object) if "mule_kind" in acc
+            else np.full(len(acc), None, dtype=object))
     # the branches each bank really has (the generator's numbering), so a redrawn branch is a real one
     branch_nos = {bk: np.array(sorted({int(x.split("-BR")[1]) for x in branch if x.startswith(f"{bk}-")}), dtype=np.int64)
                   for bk in ("A", "B")}
@@ -172,12 +175,17 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
         nets = G.ring_networks(m, evs)
         if "split_clean" in evs:                       # no trace shared across pairs
             for j in m:
+                rented = kind[j] == "rented"
                 devices[j] = [f"D{G._hex(rng, 1)[0]}"]
                 ips[j] = [ip_pool[int(rng.integers(0, len(ip_pool)))]]
-                email[j] = G.common_email(rng) if rng.random() >= 0.01 else str(rng.choice(G.RARE_EMAIL_PATTERNS))
+                email[j] = (G.common_email(rng) if rented or rng.random() >= 0.01
+                            else str(rng.choice(G.RARE_EMAIL_PATTERNS)))
                 # opened before the ring's first inflow and before anything the account already did
                 anchor = min(first_s, int(first_seen.get(ids[j], first_s)))
-                days = int(rng.integers(30, 5 * 365))
+                if rented and open_date[j] <= day_floor(anchor):
+                    continue                           # a rented account keeps its own (old) opening
+                lo = G.RENTED_MIN_AGE_DAYS if rented else 30
+                days = int(rng.integers(lo, 5 * 365))
                 open_date[j] = day_floor(anchor - days * G.DAY)
                 branch[j], agent[j] = new_branch(bank[j])
             G.separate_pairs(nets, devices, ips, email, ip_pool, rng)
@@ -186,14 +194,16 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
             d = f"D{G._hex(rng, 1)[0]}"
             ip = ip_pool[int(rng.integers(0, len(ip_pool)))]
             for net in nets:
-                j = net[0]
+                j = G.operator_member(net, kind)
                 devices[j] = [d] + [x for x in devices[j] if x != d]
                 ips[j] = [ip] + [x for x in ips[j] if x != ip]
                 changed_dev.append(int(j))
         if "onboarding" in traces:
             when = first_s - int(rng.integers(21, 70)) * G.DAY
             for bk in ("A", "B"):
-                sel = m[bank[m] == bk]
+                sel = m[(bank[m] == bk) & (kind[m] != "rented")]
+                if len(sel) == 0:
+                    continue
                 branch[sel], agent[sel] = new_branch(bk, agent_no=0)
                 for j in sel:
                     open_date[j] = day_floor(when + int(rng.integers(0, 14 * G.DAY)))
