@@ -160,12 +160,67 @@ def test_matching_service_returns_only_tokens_both_banks_sent():
     svc = J.MatchingService()
     mk = lambda toks, band: pd.DataFrame({"token": toks, "band": band, "reason_codes": [[]] * len(toks),
                                           "link_evidence_refs": [[]] * len(toks), "passport_claim": None})
-    svc.receive("A", mk(["t1", "t2"], "freeze"))
-    svc.receive("B", mk(["t2", "t3"], None))
+    t1, t2, t3 = "1" * 32, "2" * 32, "3" * 32
+    svc.receive("A", mk([t1, t2], "freeze"))
+    svc.receive("B", mk([t2, t3], None))
     out = svc.joined()
-    assert list(out.token) == ["t2"] and out.band_A.iloc[0] == "freeze"
+    assert list(out.token) == [t2] and out.band_A.iloc[0] == "freeze"
     with pytest.raises(ValueError):
-        svc.receive("A", mk(["t1"], "freeze").assign(account_id="AC1"))
+        svc.receive("A", mk([t1], "freeze").assign(account_id="AC1"))
+    with pytest.raises(ValueError):                         # a raw id in the token column
+        svc.receive("A", mk(["AC000123"], "freeze"))
+    with pytest.raises(ValueError):                         # a score instead of a band
+        svc.receive("A", mk([t1], "0.93"))
+    with pytest.raises(ValueError):                         # untokenised evidence ref
+        svc.receive("A", mk([t1], "freeze").assign(link_evidence_refs=[["ATM0075"]]))
+
+
+def test_shared_payload_refuses_raw_counterparty_ids():
+    scores = pd.DataFrame({"account_id": ["AC000001"], "p_mule": [0.9], "band": ["escalate"]})
+    with pytest.raises(ValueError):
+        J.shared_payload("A", scores, None, None, ["AC000002"], 0.5, TEST_JOIN_KEY)
+
+
+def test_cohort_and_sync_links_do_not_cross_banks():
+    tables, scores, links = _tiny([               # 0.35 + 0.15 + 0.25 would be 0.63 if all counted
+        {"a": "A1", "b": "B1", "type": "common_exit", "weight": 0.35, "evidence": ["ATM1", "T1", "T2"]},
+        {"a": "A1", "b": "B1", "type": "opening_cohort", "weight": 0.15, "evidence": ["agent=X"]},
+        {"a": "A1", "b": "B1", "type": "sync_timing", "weight": 0.25, "evidence": []}])
+    js = J.joined_scores(tables, None, scores, links, 0.3, TEST_JOIN_KEY)
+    assert _row(js, "A1").score_joined == pytest.approx(0.40)
+
+
+def test_passport_end_to_end_can_drop_a_pair_below_strong():
+    rows = [{"a": "A1", "b": "B1", "type": "common_exit", "weight": 0.35, "evidence": ["M9", "T1", "T2"]},
+            {"a": "A1", "b": "B1", "type": "common_source", "weight": 0.35, "evidence": ["V1", "T3", "T4"]}]
+    tables, scores, links = _tiny(rows)
+    ctx = J.build_context(tables, scores, links, TEST_JOIN_KEY)
+    off = J.score_with_context(ctx, 0.3, None)
+    pp = pd.DataFrame([{"merchant_id": "M9", "bank": "A", "token": "9" * 32, "claim": "steady_retail_merchant",
+                        "issued": pd.Timestamp("2026-05-01")}])
+    on = J.score_with_context(ctx, 0.3, pp)                 # 0.14 + 0.35 = 0.44 < 0.55
+    assert _row(off, "A1").score_joined > 0.40
+    assert _row(on, "A1").score_joined == pytest.approx(0.40)
+    gone = pp.assign(withdrawn_at=pd.Timestamp("2026-06-01"))
+    assert _row(J.score_with_context(ctx, 0.3, gone), "A1").score_joined > 0.40
+
+
+def test_eligible_merchants_rules():
+    accounts = pd.DataFrame({"account_id": ["M1", "M2", "M3", "M4"], "bank": ["A", "A", "B", "B"],
+                             "type": "merchant", "kyc_verified": [True, True, False, True]})
+    rows = []
+    for m, months in (("M1", (2, 3, 4)), ("M2", (4,)), ("M3", (2, 3, 4)), ("M4", (2, 3, 4))):
+        for mo in months:
+            for i in range(8):                               # the same 8 customers each month: repeat share 1
+                rows.append({"ts": pd.Timestamp(f"2026-0{mo}-1{i % 9}"), "src_account": f"C{m}{i}",
+                             "dst_account": m, "exit_type": "merchant_qr", "amount": 100.0})
+    rows.append({"ts": pd.Timestamp("2026-04-20"), "src_account": "X", "dst_account": "M4",
+                 "exit_type": "merchant_qr", "amount": 5000.0})
+    tx = pd.DataFrame(rows)
+    scores = pd.DataFrame({"account_id": ["X"], "scoring_date": [pd.Timestamp("2026-04-01")], "band": ["escalate"]})
+    e = P.eligible_merchants(accounts, tx, scores, pd.Timestamp("2026-05-01")).set_index("account_id")
+    assert e.eligible.to_dict() == {"M1": True, "M2": False, "M3": False, "M4": False}
+    assert "not steady" in e.reasons["M2"] and "KYC" in e.reasons["M3"] and "flagged" in e.reasons["M4"]
 
 
 def test_passport_withdrawn_on_material_flagged_inflow_only():
