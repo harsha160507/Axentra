@@ -366,7 +366,7 @@ class _World:
         for bucket in ("small", "medium", "large"):
             lo, hi = cfg["rings"][bucket]["size"]
             sizes = np.arange(lo, hi + 1)
-            w = np.exp(-(sizes - lo) / 7.0) if bucket == "medium" else np.ones(len(sizes))
+            w = np.exp(-(sizes - lo) / 14.0) if bucket == "medium" else np.ones(len(sizes))
             for s in rng.choice(sizes, size=int(cfg["rings"][bucket]["count"]), p=w / w.sum()):
                 specs.append({"bucket": bucket, "size": int(s), "archetype": str(rng.choice(RING_PATTERNS)),
                               "evasions": [], "slow_level": None, "shared_traces": []})
@@ -425,6 +425,95 @@ class _World:
             s["ring_id"] = f"R{i:03d}"
             s["index"] = i
         self.rings = specs
+
+
+    def place_rings(self) -> None:
+        """Pick member accounts (by bank plan) and give mules their traits: cohorts, shared devices."""
+        rng = self.rng
+        mule_income = [0.35, 0.35, 0.2, 0.08, 0.02]
+        for s in self.rings:
+            k, evs = s["size"], s["evasions"]
+            if "two_banks" in evs:
+                first = "A" if rng.random() < 0.5 else "B"
+                plan = [first if j % 2 == 0 else ("B" if first == "A" else "A") for j in range(k)]
+            else:
+                home = "A" if rng.random() < 0.6 else "B"
+                other = "B" if home == "A" else "A"
+                plan = [home] * k
+                if s["bucket"] == "large":
+                    plan = [other if rng.random() < 0.2 else home for _ in range(k)]
+                elif k >= 6 and rng.random() < 0.15:
+                    plan[int(rng.integers(0, k))] = other
+            members = np.array([self.take(1, b)[0] for b in plan], dtype=np.int64)
+            s["members"] = members
+            self.ring_of[members] = s["index"]
+            self.arch[members] = s["archetype"]
+            self.atype[members] = "individual"
+            if s["archetype"] == "trading_wash":
+                self.atype[members[: max(1, k // 5)]] = "business"
+            self.income[members] = rng.choice([1, 2, 3, 4, 5], size=k, p=mule_income)
+            self.kyc[members] = rng.random(k) < 0.95
+            self._mule_traits(s)
+            self.open_before(members, s["first_inflow_s"])
+
+    def networks(self, s: dict) -> list[np.ndarray]:
+        """Split rings are cut into networks of two (consecutive members); others are one network."""
+        m = s["members"]
+        if set(s["evasions"]) & {"split_shared", "split_clean"}:
+            return [m[j:j + 2] for j in range(0, len(m), 2)]
+        return [m]
+
+    def _cohort(self, idx: np.ndarray, around_s: int) -> None:
+        """Open `idx` within 14 days of each other at one branch/agent per bank, before `around_s`."""
+        rng = self.rng
+        start = around_s - int(rng.integers(12, 60)) * DAY
+        for b in BANKS:
+            sel = idx[self.bank[idx] == b]
+            if len(sel) == 0:
+                continue
+            br = int(rng.integers(0, self.branches[b]))
+            self.branch[sel] = f"{b}-BR{br:03d}"
+            self.agent[sel] = f"{b}-AG{br:03d}{rng.integers(0, 3)}"
+            self.open_s[sel] = start + rng.integers(0, 14 * DAY, size=len(sel))
+
+    def _share_device(self, idx: np.ndarray, device: str | None = None, ip: str | None = None) -> None:
+        device = device or f"D{_hex(self.rng, 1)[0]}"
+        ip = ip or self.ip_pool[self.rng.integers(0, len(self.ip_pool))]
+        for i in idx:
+            self.devices[i] = [device] + self.devices[i]
+            self.ips[i] = [ip] + self.ips[i]
+
+    def _mule_traits(self, s: dict) -> None:
+        """Traces one operator leaves: opening cohort, shared phones, an email template.
+
+        split_shared keeps the traces named in `shared_traces` across its pairs; split_clean keeps
+        none across pairs (each pair has only its own)."""
+        rng, m, evs = self.rng, s["members"], s["evasions"]
+        split = bool(set(evs) & {"split_shared", "split_clean"})
+        traces = set(s["shared_traces"]) if "split_shared" in evs else set()
+        if not split:
+            if rng.random() < 0.7:
+                self._cohort(m[rng.random(len(m)) < 0.75], s["first_inflow_s"])
+            n_op = max(1, len(m) // 6)
+            ops = [(f"D{d}", self.ip_pool[rng.integers(0, len(self.ip_pool))]) for d in _hex(rng, n_op)]
+            for i in m:
+                if rng.random() < 0.6:
+                    d, ip = ops[int(rng.integers(0, n_op))]
+                    self._share_device(np.array([i]), d, ip)
+            if rng.random() < 0.5:
+                self.email[m[rng.random(len(m)) < 0.5]] = str(rng.choice(RARE_EMAIL_PATTERNS))
+            return
+        nets = self.networks(s)
+        if "onboarding" in traces:
+            self._cohort(m, s["first_inflow_s"])
+        if "devices" in traces:
+            d = f"D{_hex(rng, 1)[0]}"
+            ip = self.ip_pool[rng.integers(0, len(self.ip_pool))]
+            for net in nets:
+                self._share_device(net[:1], d, ip)        # one member of every pair on the operator phone
+        for net in nets:                                   # each pair always shares its own phone
+            if len(net) == 2 and rng.random() < 0.7:
+                self._share_device(net)
 
 
 EVASIONS_ORDER = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
