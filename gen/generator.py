@@ -810,8 +810,11 @@ class _World:
         """Payroll employers pay their staff on the same days (an innocent lockstep); others are paid
         by outside employers or live on small UPI receipts."""
         rng, tx = self.rng, self.tx
-        free = self.honest_individuals()
-        free = free[self.arch[free] == "regular"]
+        # staff come from regular customers, rented mule accounts included (they are ordinary
+        # people's accounts); fresh mule accounts are opened for the ring and are nobody's staff
+        ind_all = self.individuals()
+        free = ind_all[((self.ring_of[ind_all] < 0) & (self.arch[ind_all] == "regular"))
+                       | (self.kind[ind_all] == "rented")]
         free = rng.permutation(free)
         self.employee_of = np.full(self.N, -1, dtype=np.int64)
         pos = 0
@@ -822,7 +825,7 @@ class _World:
             pos += n
             self.employee_of[staff] = e
             # salary-account drive: half the staff opened together at one branch through one agent
-            drive = staff[rng.random(len(staff)) < 0.5]
+            drive = staff[(rng.random(len(staff)) < 0.5) & (self.kind[staff] != "rented")]   # rented stay old
             day = -int(rng.integers(30, 900)) * DAY
             for b in BANKS:
                 sel = drive[self.bank[drive] == b]
@@ -835,7 +838,7 @@ class _World:
 
         ind = self.individuals()
         ind = ind[self.arch[ind] != "slow_saver"]
-        mule = self.ring_of[ind] >= 0
+        mule = self.kind[ind] == "fresh"               # rented accounts keep the honest income mix
         u = rng.random(len(ind))
         employee = self.employee_of[ind] >= 0
         outside = ~employee & np.where(mule, u < 0.45, u < 0.6)
@@ -1003,7 +1006,7 @@ class _World:
         ind = self.individuals()
         n = len(ind)
         base = rng.gamma(2.0, 1.0, n) * (0.6 + 0.15 * self.income[ind])
-        base[self.ring_of[ind] >= 0] *= 0.8
+        base[self.kind[ind] == "fresh"] *= 0.8          # fresh accounts spend less; rented ones as honest
         base[self.arch[ind] == "slow_saver"] *= 0.5
         active = np.zeros(n)
         for m in range(self.months):
