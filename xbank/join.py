@@ -20,6 +20,7 @@ combined strength >= 0.55 (P3's strong-link rule: weak links alone, e.g. a share
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -121,6 +122,9 @@ def _payload(own: pd.DataFrame, tok: dict, reason_map: dict, ref_map: dict, clai
     })
     seen = set(a.token)
     extra = [t for t in xtokens if t not in seen]
+    bad = [t for t in extra if not _TOKEN_RE.fullmatch(str(t))]
+    if bad:
+        raise ValueError(f"xbank_tokens must be HMAC tokens, got e.g. {str(bad[0])[:4]}...")
     b = pd.DataFrame({"token": extra, "band": None, "reason_codes": [[] for _ in extra],
                       "link_evidence_refs": [[] for _ in extra], "passport_claim": None})
     out = pd.concat([a, b], ignore_index=True) if len(b) else a
@@ -144,6 +148,22 @@ def shared_payload(bank: str, scores, reasons, links, xbank_tokens, threshold: f
 # --------------------------------------------------------------------------------------------
 # matching service
 
+_TOKEN_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def _check_crossing(payload) -> None:
+    """Refuse anything but tokens, known bands, tokenised refs and passport claims."""
+    toks = payload.token.astype(str)
+    if not toks.map(lambda t: bool(_TOKEN_RE.fullmatch(t))).all():
+        raise ValueError("payload tokens must be 32 lowercase hex chars (HMAC tokens, never raw ids)")
+    bands = payload.band.dropna()
+    if not bands.isin(BAND_VALUE.keys()).all():
+        raise ValueError(f"payload bands must be one of {tuple(BAND_VALUE)}")
+    refs = [r for rs in payload.link_evidence_refs for r in rs]
+    if not all(_TOKEN_RE.fullmatch(str(r)) for r in refs):
+        raise ValueError("link evidence refs must be tokenised")
+
+
 class MatchingService:
     """Sees tokens only. Takes no key and stores no raw IDs."""
 
@@ -153,6 +173,7 @@ class MatchingService:
     def receive(self, bank: str, payload) -> None:
         if list(payload.columns) != list(SHARED_FIELDS):
             raise ValueError(f"payload fields must be exactly {SHARED_FIELDS}, got {list(payload.columns)}")
+        _check_crossing(payload)
         self.payloads[bank] = payload.drop_duplicates("token").reset_index(drop=True)
 
     def joined(self):
@@ -221,7 +242,8 @@ def build_context(tables, scores, links, key: bytes) -> JoinContext:
         cps = xbank_counterparties(tables["transactions"], b)
         xt[b] = [tok[i] if i in tok else tokenize(i, key) for i in cps]
     lk = links if links is not None else pd.DataFrame(columns=["a", "b", "type", "weight", "evidence"])
-    cross = bank.reindex(lk.a).to_numpy() != bank.reindex(lk.b).to_numpy()
+    # only link types whose refs can meet at the service count across banks (cohort and sync send none)
+    cross = (bank.reindex(lk.a).to_numpy() != bank.reindex(lk.b).to_numpy()) & lk.type.isin(EVIDENCE_LINK_TYPES).to_numpy()
     return JoinContext(own=own, tok=tok, reason_map=reason_code_map(tables.get("reasons")),
                        ref_map=evidence_ref_map(lk, key), xtokens=xt,
                        money_terms=_money_terms(money, bank), raw_links=lk[cross].reset_index(drop=True))
@@ -380,7 +402,10 @@ def summary_text(curve, curve_off, op, js, passports, withdrawn, accounts, rings
           f"- Withdrawn by 30 Jun: {len(withdrawn):,}"
           + (f" ({withdrawn.withdraw_reason.str.split(' \\(').str[0].value_counts().to_dict()})" if len(withdrawn) else "")
           + "; withdrawn passports are not honoured in the joined score.",
-          "- Effect: links through a passport merchant x 0.4; never drops a link. "
+          ("- **Measured effect: none on bands.** The passports-on and passports-off curves are identical: "
+           "the links they down-weight are not the ones that lift any account.\n"
+           if curve_off is not None and curve.equals(curve_off) else "")
+          + "- Effect: links through a passport merchant x 0.4; never drops a link. "
           "The model feature `passport_weight` stays 0 (the P2 model was trained with it at 0).",
           "", "## What crosses the boundary", "",
           "Per token: band, reason-code names, tokenised link-evidence refs (victim / exit / device keys, "
