@@ -110,6 +110,12 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
 
     drop = set(t for ids in rings.loc[elig, "txn_ids"] for t in ids)
     tx = tx[~tx.txn_id.isin(drop)]
+    # each account's first remaining (background) transaction, in seconds from month 1
+    t_s = ((tx.ts - start).dt.total_seconds()).round().astype(np.int64)
+    first_seen = pd.concat([t_s.groupby(tx.src_account).min(), t_s.groupby(tx.dst_account).min()]).groupby(level=0).min()
+
+    def day_floor(sec: int) -> np.datetime64:
+        return np.datetime64(start + pd.Timedelta(seconds=sec // G.DAY * G.DAY), "ns")
 
     ids = acc.account_id.to_numpy(dtype=object)
     pos = pd.Series(np.arange(len(acc)), index=ids)
@@ -149,8 +155,10 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
             for j in m:
                 devices[j] = [f"D{G._hex(rng, 1)[0]}"]
                 ips[j] = [f"{rng.integers(1, 224)}.{rng.integers(0, 256)}.{rng.integers(0, 256)}"]
+                # opened before the ring's first inflow and before anything the account already did
+                anchor = min(first_s, int(first_seen.get(ids[j], first_s)))
                 days = int(rng.integers(30, 5 * 365))
-                open_date[j] = np.datetime64(start + pd.Timedelta(seconds=first_s - days * G.DAY), "ns")
+                open_date[j] = day_floor(anchor - days * G.DAY)
                 br = int(rng.integers(0, 40))
                 branch[j] = f"{bank[j]}-BR{br:03d}"
                 agent[j] = f"{bank[j]}-AG{br:03d}{rng.integers(0, 3)}"
@@ -171,7 +179,7 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
                 branch[sel] = f"{bk}-BR{br:03d}"
                 agent[sel] = f"{bk}-AG{br:03d}0"
                 for j in sel:
-                    open_date[j] = np.datetime64(start + pd.Timedelta(seconds=when + int(rng.integers(0, 14 * G.DAY))), "ns")
+                    open_date[j] = day_floor(when + int(rng.integers(0, 14 * G.DAY)))
         spec = {"index": i, "archetype": r.archetype, "evasions": evs, "slow_level": level, "shared_traces": traces}
         G.ring_flow(env, spec, ids[m], by_ring[r.ring_id], rng, buf)
         new_ev.append(evs); new_slow.append(level); new_tr.append(traces)
@@ -183,6 +191,13 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
     acc["open_date"] = open_date
     acc["branch_id"] = branch
     acc["onboarding_agent_id"] = agent
+
+    # as in the generator, no money moves through an account before it was opened: a cohort
+    # member's background rows from before its (new) opening day are dropped
+    opened = pd.Series(open_date, index=ids)
+    for col in ("src_account", "dst_account"):
+        od = tx[col].map(opened)
+        tx = tx[od.isna() | (tx.ts >= od)]
 
     new = buf.frame().sort_values(["ts", "src", "dst", "amount"], kind="mergesort").reset_index(drop=True)
     offset = int(tables["transactions"].txn_id.str[1:].astype(np.int64).max()) + 1 if len(tables["transactions"]) else 0
