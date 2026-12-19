@@ -1,0 +1,20 @@
+[project]
+name = "axentra-fin06"
+version = "0.0.0"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "p0: phase 0 setup",
+    "p1: phase 1 generator + attacker",
+    "p2: phase 2 features, score, reason codes",
+    "p3: phase 3 edges, seed growth, Leiden (spine: link edges)",
+    "p4: phase 4 tokens, join, disclosure, passport (spine: disclosure curve)",
+    "p5: phase 5 API + UI",
+    "p6: phase 6 evaluation (spine: attacker table)",
+    "p7: phase 7 freeze",
+    "p8: phase 8 submission materials",
+    "full: needs the full generated dataset in data/ (slow)",
+]
