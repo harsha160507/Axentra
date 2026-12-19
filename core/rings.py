@@ -314,6 +314,19 @@ def pick_spine_ring(rec_on, rec_off, found_on, found_off, accounts, rings):
     return best
 
 
+_NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}
+
+
+def _networks_phrase(pairs) -> str:
+    """'6 networks of two accounts and 1 network of one account' from the networks' sizes."""
+    sizes = sorted({len(p) for p in pairs}, reverse=True)
+    parts = []
+    for k in sizes:
+        n = sum(len(p) == k for p in pairs)
+        parts.append(f"{n} network{'s' * (n != 1)} of {_NUMBER_WORDS.get(k, k)} account{'s' * (k != 1)}")
+    return " and ".join(parts) if len(parts) <= 2 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
 def spine_demo_text(ring, found_on, found_off, links, money, stats_on, rec_on, rec_off, link_counts,
                     accounts, n_on: int, n_off: int) -> str:
     pairs = _pairs_of(ring, accounts)
@@ -328,8 +341,8 @@ def spine_demo_text(ring, found_on, found_off, links, money, stats_on, rec_on, r
     L = ["# Spine demo: a split ring rejoined by link edges", "",
          f"Planted ring **{ring.ring_id}** (ground truth, used only to pick this example and to score the "
          f"result): {len(members)} accounts, evasions {', '.join(ring.evasions)}, shared traces "
-         f"{', '.join(ring.shared_traces) or 'none'}. The operator cut it into {len(pairs)} networks of two "
-         "accounts that never pay each other.", "",
+         f"{', '.join(ring.shared_traces) or 'none'}. The operator cut it into {_networks_phrase(pairs)} "
+         "that never pay each other.", "",
          "## Links off (money edges only)", "",
          "| pair | accounts | money between them | found ring (links off) |", "|---|---|---|---|"]
     for i, p in enumerate(pairs, start=1):

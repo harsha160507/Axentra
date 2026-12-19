@@ -344,3 +344,9 @@ def test_month_account_scores_ignores_train_months():
     assert out.loc["A", "p_mule"] == pytest.approx(0.40)
     assert out.loc["A", "scoring_date"] == t + pd.Timedelta(days=3)
     assert out.loc["C", "band"] == "freeze"
+
+
+def test_spine_demo_names_each_network_size():
+    """R172 was cut into six pairs and one lone account: the text must not call them all pairs."""
+    assert RG._networks_phrase([("a", "b")] * 6 + [("c",)]) == "6 networks of two accounts and 1 network of one account"
+    assert RG._networks_phrase([("a", "b")] * 4) == "4 networks of two accounts"
