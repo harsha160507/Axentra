@@ -236,3 +236,37 @@ def test_ring_stats_on_split_ring():
     assert r.money_reachable == pytest.approx(16000.0 - 40.0)
     assert r.ring_score == pytest.approx(RG.ring_score([0.7] * 8, r.forwarded_share, [r.mean_link_strength] * 24))
     assert r.band in ("clear", "monitor", "freeze", "escalate")
+
+
+# ---- hand-built growth rules: stop rule, strong-link join, 5% money share, Leiden split ----
+
+def _money(rows):
+    return pd.DataFrame([{"src": s, "dst": d, "amount": float(a), "count": 1, "first_ts": pd.Timestamp("2026-05-01"),
+                          "last_ts": pd.Timestamp("2026-05-01"), "median_delay_s": 60.0} for s, d, a in rows],
+                        columns=list(L.MONEY_EDGE_COLUMNS))
+
+
+def _strong_link(a, b):
+    """common_source + common_exit: 1 - 0.65 * 0.65 = 0.5775 >= STRONG_LINK."""
+    return [{"a": a, "b": b, "type": t, "weight": L.LINK_WEIGHTS[t], "evidence": ["K1"]}
+            for t in ("common_source", "common_exit")]
+
+
+def _region_of(regions, acc):
+    return next(r for r in regions if acc in r)
+
+
+def test_stop_rule_keeps_out_a_node_growth_would_otherwise_add():
+    """x has a strong link to a member and 25% of s0's flow: growth adds it unless the stop rule
+    fires (clear band AND steady). Fails if stop_mask is ignored."""
+    money = _money([("s0", "s1", 1500), ("s1", "s0", 1500), ("s0", "x", 1000)])
+    links = pd.DataFrame(_strong_link("s0", "x"))
+    assert L.is_strong(links.weight)
+    for steady, expect_in in ((True, False), (False, True)):
+        nodes = pd.concat([_nodes(["s0", "s1"]), _nodes(["x"], p=0.10, band="clear", steady=steady)],
+                          ignore_index=True)
+        assert RG.stop_mask(nodes).tolist() == [False, False, steady]
+        regions = RG.grow_regions(nodes, money, links)
+        assert ("x" in _region_of(regions, "s0")) is expect_in, f"steady={steady}"
+        found = RG.find_rings(nodes, money, links)
+        assert ("x" in set(found.account_id)) is expect_in, f"steady={steady}"
