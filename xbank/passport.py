@@ -23,12 +23,15 @@ REPEAT_SHARE_ISSUE_PCT = 0.50          # >= p50 of merchants to issue
 REPEAT_SHARE_WITHDRAW_PCT = 0.25       # < p25 withdraws
 MIN_MONTHLY_INFLOWS = 5                # "steady retail": at least this many customer payments every month
 MAX_MONTHLY_CV = 0.5                   # ... and monthly payment counts with CV <= 0.5
+FLAGGED_INFLOW_SHARE = 0.05            # "receives from flagged accounts" = >= 5% of its inflow amount
+                                       # (a shop with ~200 customers almost always has one flagged payer:
+                                       # "any payment" left 7 of 1,200 merchants eligible, all withdrawn)
 ACTION_BANDS = ("freeze", "escalate")
 PASSPORT_COLUMNS = ("merchant_id", "bank", "token", "claim", "issued")
 
 
 def _inflows(transactions, merchant_ids, start=None, end=None) -> pd.DataFrame:
-    t = transactions[["ts", "src_account", "dst_account"]]
+    t = transactions[["ts", "src_account", "dst_account", "amount"]]
     t = t[t.dst_account.isin(merchant_ids)]
     if start is not None:
         t = t[t.ts >= pd.Timestamp(start)]
@@ -45,6 +48,13 @@ def repeat_share(inflows: pd.DataFrame) -> pd.Series:
     total = n.groupby("dst_account").n.sum()
     rep = n[n.n >= 2].groupby("dst_account").n.sum().reindex(total.index, fill_value=0)
     return (rep / total).astype(float)
+
+
+def _flagged_share(inflows: pd.DataFrame, flagged_mask) -> pd.Series:
+    """Per merchant: share of its inflow amount that came from already-flagged payers."""
+    total = inflows.groupby("dst_account").amount.sum()
+    bad = inflows[flagged_mask].groupby("dst_account").amount.sum().reindex(total.index, fill_value=0.0)
+    return (bad / total).fillna(0.0)
 
 
 def first_flagged(scores) -> pd.Series:
@@ -80,12 +90,13 @@ def eligible_merchants(accounts, transactions, scores, as_of):
     flagged = first_flagged(scores[scores.scoring_date < as_of])
     inf_all = _inflows(transactions, ids, None, as_of)
     when = inf_all.src_account.map(flagged)
-    dirty = set(inf_all.loc[when.notna() & (inf_all.ts >= when), "dst_account"])
+    dirty = set(_flagged_share(inf_all, when.notna() & (inf_all.ts >= when)).pipe(
+        lambda r: r[r >= FLAGGED_INFLOW_SHARE]).index)
     clean = ~m.account_id.isin(dirty).to_numpy()
     kyc = m.kyc_verified.fillna(False).astype(bool).to_numpy()
 
     checks = {"not steady 3 months": steady, f"repeat share below p50 ({p50:.2f})": repeat_ok,
-              "no KYC": kyc, "inflow from a flagged account": clean}
+              "no KYC": kyc, f"inflow from flagged accounts >= {FLAGGED_INFLOW_SHARE:.0%}": clean}
     reasons = []
     for i in range(len(m)):
         failed = [name for name, ok in checks.items() if not ok[i]]
@@ -149,14 +160,16 @@ def withdrawals(passports, transactions, scores, as_of):
     inf = inf[inf.ts >= inf.dst_account.map(issued)]
     flagged = first_flagged(scores[scores.scoring_date < as_of])
     when = inf.src_account.map(flagged)
-    hits = inf[when.notna() & (inf.ts >= when)]
-    first_hit = hits.groupby("dst_account").ts.min()
+    mask = when.notna() & (inf.ts >= when)
+    share = _flagged_share(inf, mask)
+    over = set(share[share >= FLAGGED_INFLOW_SHARE].index)
+    first_hit = inf[mask & inf.dst_account.isin(over)].groupby("dst_account").ts.min()
 
     # p25 over every merchant account (QR/card payees inside the banks) in the same window
     start = pd.Timestamp(passports.issued.min())
     shop = transactions[(transactions.exit_type == "merchant_qr") & (transactions.dst_bank != "external")
                         & (transactions.ts >= start) & (transactions.ts < as_of)]
-    pool = repeat_share(shop[["ts", "src_account", "dst_account"]])
+    pool = repeat_share(shop[["ts", "src_account", "dst_account", "amount"]])
     p25 = float(np.quantile(pool.to_numpy(), REPEAT_SHARE_WITHDRAW_PCT)) if len(pool) else 0.0
     rs = repeat_share(inf).reindex(sorted(ids)).fillna(0.0)
     low = set(rs[rs < p25].index)
@@ -165,7 +178,8 @@ def withdrawals(passports, transactions, scores, as_of):
     for _, p in passports.iterrows():
         mid = p.merchant_id
         if mid in first_hit.index:
-            rows.append({**p.to_dict(), "withdrawn_at": first_hit[mid], "withdraw_reason": "inflow from a flagged account"})
+            rows.append({**p.to_dict(), "withdrawn_at": first_hit[mid],
+                         "withdraw_reason": f"inflow from flagged accounts >= {FLAGGED_INFLOW_SHARE:.0%}"})
         elif mid in low:
             rows.append({**p.to_dict(), "withdrawn_at": as_of, "withdraw_reason": f"repeat share below p25 ({p25:.2f})"})
     return pd.DataFrame(rows, columns=cols)
