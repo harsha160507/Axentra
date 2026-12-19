@@ -175,7 +175,7 @@ def test_no_txn_before_open_date(small_world):
 
 
 def test_amounts_positive(small_world):
-    assert (small_world["transactions"].amount > 0).all()
+    assert (small_world["transactions"].amount >= 1).all()
 
 
 def test_split_clean_pairs_share_nothing(small_world):
@@ -189,7 +189,7 @@ def test_attacker_no_txn_before_open_and_amounts_positive(small_world, scenario)
     from gen.attacker import apply_scenario
     out = apply_scenario(small_world, scenario, seed=3)
     assert _txns_before_open(out) == 0
-    assert (out["transactions"].amount > 0).all()
+    assert (out["transactions"].amount >= 1).all()
     assert out["transactions"].txn_id.is_unique
     kept = set(out["transactions"].txn_id)
     assert all(t in kept for ids in out["rings"].txn_ids for t in ids)
@@ -258,6 +258,6 @@ def test_full_baseline_not_near_perfect(full_world):
 @pytest.mark.full
 def test_full_planted_world_is_consistent(full_world):
     assert _txns_before_open(full_world) == 0
-    assert (full_world["transactions"].amount > 0).all()
+    assert (full_world["transactions"].amount >= 1).all()
     assert _branch_bank_mismatches(full_world) == 0
     assert _split_clean_crossings(full_world) == []
