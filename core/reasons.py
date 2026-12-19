@@ -34,13 +34,14 @@ def _flagged(scores) -> pd.DataFrame:
     return acc[acc.band.isin(ACTION_BANDS)][["account_id", "scoring_date", "p_mule"]].reset_index(drop=True)
 
 
-def _peer_group(frame: pd.DataFrame, accounts: pd.DataFrame) -> pd.Series:
+def _peer_group(frame: pd.DataFrame, accounts: pd.DataFrame) -> list:
+    """Group keys for (scoring date, bank, type, income_band, age bucket) as integer arrays."""
     from core.features import _age_bucket_codes
     a = accounts.set_index("account_id")
-    key = (frame.scoring_date.astype("int64").astype(str) + "|" + frame.account_id.map(a.bank).astype(str) + "|"
-           + frame.account_id.map(a.type).astype(str) + "|" + frame.account_id.map(a.income_band).astype(str)
-           + "|" + pd.Series(_age_bucket_codes(frame.account_age_days.to_numpy()), index=frame.index).astype(str))
-    return key
+    pos = a.index.get_indexer(frame.account_id)
+    return [frame.scoring_date.to_numpy(),
+            pd.factorize(a.bank)[0][pos], pd.factorize(a.type)[0][pos], a.income_band.to_numpy()[pos],
+            _age_bucket_codes(frame.account_age_days.to_numpy())]
 
 
 def _delays(tx: pd.DataFrame, account_ids) -> pd.DataFrame:
@@ -194,6 +195,12 @@ def _recent(f: pd.DataFrame) -> pd.DataFrame:
     return r if len(r) else f
 
 
+def _window_txns(o: pd.DataFrame, i: pd.DataFrame) -> list[str]:
+    """The latest transactions in the window a rule read (fallback citation)."""
+    both = pd.concat([_recent(o)[["txn_id", "ts"]], _recent(i)[["txn_id", "ts"]]]).sort_values("ts")
+    return list(both.txn_id.tail(CITE_MAX))
+
+
 def _cite(code: str, acc: str, o: pd.DataFrame, i: pd.DataFrame, shared: dict) -> list[str]:
     """Transaction IDs that support `code` (the account is src or dst on each)."""
     o, i = _recent(o), _recent(i)
@@ -232,25 +239,20 @@ def _shared_identifiers(accounts: pd.DataFrame, flagged: pd.DataFrame) -> dict:
 
     IP prefixes count only when shared by more accounts than the typical prefix (households share
     one anyway)."""
-    ref = flagged.set_index("account_id").scoring_date
     parts = []
     for c in ("device_ids", "ip_prefixes"):
         e = accounts[["account_id", "open_date", c]].explode(c).dropna(subset=[c]).rename(columns={c: "k"})
         e["kind"] = c
         parts.append(e)
     e = pd.concat(parts, ignore_index=True)
-    out: dict = {}
-    mine = e[e.account_id.isin(ref.index)]
     typical_ip = e[e.kind == "ip_prefixes"].groupby("k").size().median()
-    for acc, grp in mine.groupby("account_id"):
-        d = ref[acc]
-        keys = set()
-        for k, kind in zip(grp.k, grp.kind):
-            n = int(((e.k == k) & (e.open_date < d)).sum()) - 1
-            if (kind == "device_ids" and n > 0) or (kind == "ip_prefixes" and n > typical_ip):
-                keys.add(k)
-        out[acc] = keys
-    return out
+    mine = e[e.account_id.isin(flagged.account_id)].merge(flagged[["account_id", "scoring_date"]], on="account_id")
+    pairs = mine[["account_id", "k", "kind", "scoring_date"]].merge(
+        e[["account_id", "k", "open_date"]].rename(columns={"account_id": "other"}), on="k")
+    pairs = pairs[(pairs.other != pairs.account_id) & (pairs.open_date < pairs.scoring_date)]
+    n = pairs.groupby(["account_id", "k", "kind"]).size().reset_index(name="n")
+    n = n[((n.kind == "device_ids") & (n.n > 0)) | ((n.kind == "ip_prefixes") & (n.n > typical_ip))]
+    return {acc: set(g.k) for acc, g in n.groupby("account_id")}
 
 
 def reasons_for_all(features, scores, tables):
@@ -285,6 +287,16 @@ def reasons_for_all(features, scores, tables):
                 break
             if not c[0]:
                 chosen.append(c)
+        if len(chosen) < MIN_CODES:
+            # thin accounts (e.g. inflows only): cite the window each remaining rule read
+            window = _window_txns(o, i)
+            used = {c[2] for c in chosen}
+            rest = sorted(((float(st[k]), code, tx[k]) for code, (_, st, tx) in rules.items()
+                           if code not in used and code != "CROSS_BANK_LINK"), reverse=True)
+            for st_k, code, text in rest:
+                if len(chosen) >= MIN_CODES or not window:
+                    break
+                chosen.append((False, st_k, code, window, f"{text}; window checked"))
         last = None
         for fired, s, code, ids, text in chosen:
             s = round(s, 3)
