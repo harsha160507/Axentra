@@ -633,7 +633,8 @@ class _World:
                     plan = [other if rng.random() < 0.2 else home for _ in range(k)]
                 elif k >= 6 and rng.random() < 0.15:
                     plan[int(rng.integers(0, k))] = other
-            members = np.array([self.take(1, b)[0] for b in plan], dtype=np.int64)
+            # in account-id order, like the attacker's rebuild, so a ring's pairs can be named from the tables
+            members = np.sort(np.array([self.take(1, b)[0] for b in plan], dtype=np.int64))
             s["members"] = members
             self.ring_of[members] = s["index"]
             self.arch[members] = s["archetype"]
@@ -703,6 +704,8 @@ class _World:
         for net in nets:                                   # each pair always shares its own phone
             if len(net) == 2 and rng.random() < 0.7:
                 self._share_device(net)
+        if "split_clean" in evs:                           # nothing left in common across pairs
+            separate_pairs(nets, self.devices, self.ips, self.email, self.ip_pool, rng)
 
 
     # ---- victims ----------------------------------------------------------------------------
@@ -1197,6 +1200,47 @@ def _finish_transactions(df: pd.DataFrame, ids, bank, devices, ips, rng, start, 
 
 EVASIONS_ORDER = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
 RARE_EMAIL_PATTERNS = ("first####@protonmail", "rand######@tempmail", "name.####@yandex", "xx#####@mailfence")
+
+
+def common_email(rng: np.random.Generator) -> str:
+    """An everyday email pattern, drawn like a regular customer's."""
+    w = 1.0 / np.arange(1, len(EMAIL_PATTERNS) + 1)
+    return str(rng.choice(np.array(EMAIL_PATTERNS, dtype=object), p=w / w.sum()))
+
+
+def separate_pairs(nets, devices: list, ips: list, email: np.ndarray, ip_pool, rng: np.random.Generator) -> None:
+    """split_clean: no device, IP prefix or rare email pattern is shared across a ring's pairs (B1.4).
+
+    Walks the pairs in order; a value a pair shares with an earlier pair is replaced by a fresh one
+    (a new phone, another ISP prefix from `ip_pool`, an everyday email pattern). Sharing inside a
+    pair stays. `nets` hold positions into `devices`, `ips` and `email`, which change in place."""
+    used_dev: set = set()
+    used_ip: set = set()
+    used_mail: set = set()
+    for net in nets:
+        new_dev: dict = {}
+        new_ip: dict = {}
+        for j in net:
+            devs = [new_dev.setdefault(d, f"D{_hex(rng, 1)[0]}") if d in used_dev else d for d in devices[j]]
+            row = []
+            for x in ips[j]:
+                if x in used_ip:
+                    if x not in new_ip:
+                        y = ip_pool[int(rng.integers(0, len(ip_pool)))]
+                        while y in used_ip:
+                            y = ip_pool[int(rng.integers(0, len(ip_pool)))]
+                        new_ip[x] = y
+                    x = new_ip[x]
+                row.append(x)
+            devices[j] = list(dict.fromkeys(devs))
+            ips[j] = list(dict.fromkeys(row))
+            if email[j] in RARE_EMAIL_PATTERNS and email[j] in used_mail:
+                email[j] = common_email(rng)
+        for j in net:
+            used_dev.update(devices[j])
+            used_ip.update(ips[j])
+            if email[j] in RARE_EMAIL_PATTERNS:
+                used_mail.add(email[j])
 
 
 # --------------------------------------------------------------------------------------------
