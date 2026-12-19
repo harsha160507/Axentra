@@ -19,6 +19,12 @@ import time
 
 from tools import phase_report
 
+# Windows consoles and pipes default to cp1252, which cannot print '→' from the reports; without
+# this the gate exits 1 after writing a PASS report.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 
 def step(name: str, fn) -> None:
     t0 = time.perf_counter()
