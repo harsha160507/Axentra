@@ -39,9 +39,10 @@ def curve_row(js: pd.DataFrame, accounts, rings, threshold: float) -> dict:
             "false_positives_added": int(added.sum())}
 
 
-def sweep_with_context(ctx, accounts, rings, thresholds=THRESHOLDS, passports=None) -> pd.DataFrame:
-    from xbank.join import score_with_context
-    rows = [curve_row(score_with_context(ctx, t, passports), accounts, rings, t) for t in thresholds]
+def sweep_with_context(ctx, accounts, rings, thresholds=THRESHOLDS, passports=None, min_strength=None) -> pd.DataFrame:
+    from xbank.join import XBANK_LINK_MIN, score_with_context
+    ms = XBANK_LINK_MIN if min_strength is None else min_strength
+    rows = [curve_row(score_with_context(ctx, t, passports, ms), accounts, rings, t) for t in thresholds]
     return pd.DataFrame(rows, columns=list(CURVE_COLUMNS))
 
 
@@ -73,7 +74,7 @@ def headline(curve) -> str:
             f"{int(op.false_positives_added)} honest accounts added to freeze+ by the join)")
 
 
-def plot(curve, out_png, alone: float | None = None) -> None:
+def plot(curve, out_png, alone: float | None = None, loose=None) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -84,6 +85,12 @@ def plot(curve, out_png, alone: float | None = None) -> None:
     for r in curve.itertuples(index=False):
         ax.annotate(f"{r.threshold:g}", (r.pct_customers_disclosed, 100 * r.ring_detection_rate),
                     textcoords="offset points", xytext=(4, -12), fontsize=8, color="#555")
+    if loose is not None:
+        ax.plot(loose.pct_customers_disclosed, 100 * loose.ring_detection_rate, marker="s", color="#c92a2a",
+                alpha=0.7, linestyle=":", label="loose evidence (labels: honest accounts frozen)")
+        for r in loose.itertuples(index=False):
+            ax.annotate(f"+{r.false_positives_added}", (r.pct_customers_disclosed, 100 * r.ring_detection_rate),
+                        textcoords="offset points", xytext=(-6, 6), fontsize=7, color="#c92a2a")
     if alone is not None:
         ax.axhline(100 * alone, color="#999", linestyle="--", linewidth=1, label=f"each bank alone ({100 * alone:.1f}%)")
     ax.scatter([op.pct_customers_disclosed], [100 * op.ring_detection_rate], s=120, facecolors="none",
@@ -92,7 +99,7 @@ def plot(curve, out_png, alone: float | None = None) -> None:
     ax.set_ylabel("ring detection rate (%)")
     ax.set_title("Disclosure budget: rings caught vs customers shared")
     ax.grid(alpha=0.3)
-    ax.legend(loc="lower right", fontsize=8)
+    ax.legend(loc="upper left", fontsize=8)
     fig.tight_layout()
     fig.savefig(out_png)
     plt.close(fig)
