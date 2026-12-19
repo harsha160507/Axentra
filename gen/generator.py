@@ -65,26 +65,45 @@ def generate(cfg: dict) -> dict:
     Same seed -> identical tables. Rings and lookalikes are matched on degree, volume and
     channel mix (B1.3). Evasion flags obey `cfg["evasions"]["min_ring_size"]` and held-out rules.
     """
-    raise NotImplementedError("phase 1: generator")
+    w = _World(cfg)
+    w.assign_lookalikes()          # legit lookalikes first (B1.3)
+    w.plan_rings()
+    w.place_rings()
+    w.make_victims()
+    w.salaries()
+    w.lookalike_flows()
+    w.ring_flows()
+    w.everyday_spend()
+    w.merchant_settlements()
+    return w.tables()
 
 
 def write_tables(tables: dict, out_dir: Path = DATA_DIR) -> None:
     """Write each table as `<name>.parquet` into `out_dir`."""
-    raise NotImplementedError("phase 1: generator")
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name in TABLES:
+        tables[name].to_parquet(out_dir / f"{name}.parquet", index=False)
 
 
 def read_tables(in_dir: Path = DATA_DIR) -> dict:
     """Read the four parquet tables back."""
-    raise NotImplementedError("phase 1: generator")
+    in_dir = Path(in_dir)
+    out = {name: pd.read_parquet(in_dir / f"{name}.parquet") for name in TABLES}
+    for name, cols in (("accounts", ("device_ids", "ip_prefixes")), ("rings", ("evasions", "shared_traces", "txn_ids"))):
+        for c in cols:
+            out[name][c] = out[name][c].map(lambda x: list(x) if x is not None else [])
+    return out
 
 
 def main(scale: str = "full") -> None:
-    try:
-        tables = generate(load_config(scale))
-    except NotImplementedError as e:
-        print(f"[data] not built yet ({e})")
-        return
+    import time
+    t0 = time.perf_counter()
+    tables = generate(load_config(scale))
+    runtime = time.perf_counter() - t0
     write_tables(tables)
+    print(f"[data] {scale}: {len(tables['accounts']):,} accounts, {len(tables['transactions']):,} transactions, "
+          f"{len(tables['rings'])} rings in {runtime:.0f}s")
 
 
 # --------------------------------------------------------------------------------------------
@@ -899,6 +918,108 @@ class _World:
         keep = t2 < self.T
         amt = np.round(tot[keep] * rng.uniform(0.15, 0.3, keep.sum()), 0)
         self.tx.emit(self.ids[m[keep]], owner[keep], t2[keep], amt, _upi_or_imps(amt, rng), "bank_transfer", owner[keep])
+
+
+    # ---- tables ---------------------------------------------------------------------------------
+
+    def transactions(self) -> pd.DataFrame:
+        df = self.tx.frame()
+        df = df[(df.ts >= 0) & (df.ts < self.T)]
+        # never move money through an account before it was opened
+        for col in ("src", "dst"):
+            i = df[col].map(self.idx)
+            known = i.notna()
+            opened = np.full(len(df), -10 ** 12, dtype=np.int64)
+            opened[known.to_numpy()] = self.open_s[i[known].astype(np.int64).to_numpy()]
+            df = df[df.ts.to_numpy() >= opened]
+        df = df.sort_values(["ts", "src", "dst", "amount"], kind="mergesort").reset_index(drop=True)
+        return _finish_transactions(df, self.ids, self.bank, self.devices, self.ips, self.rng, self.start)
+
+    def tables(self) -> dict:
+        tx = self.transactions()
+        start = self.start
+        acc = pd.DataFrame({
+            "account_id": self.ids, "bank": self.bank,
+            "open_date": (start + pd.to_timedelta(self.open_s // DAY * DAY, unit="s")).astype("datetime64[ns]"),
+            "branch_id": self.branch, "onboarding_agent_id": self.agent, "type": self.atype,
+            "income_band": self.income.astype(np.int64), "kyc_verified": self.kyc,
+            "device_ids": pd.Series(self.devices, dtype=object), "ip_prefixes": pd.Series(self.ips, dtype=object),
+            "phone_hash": self.phone, "email_pattern": self.email,
+        })
+        acc["pre_period_in"], acc["pre_period_out"] = self.pre_period(tx)
+        acc["is_mule"] = self.ring_of >= 0
+        acc["ring_id"] = pd.Series([self.rings[r]["ring_id"] if r >= 0 else None for r in self.ring_of], dtype=object)
+        acc["archetype"] = self.arch
+
+        ring_txns = tx[tx.ring >= 0].groupby("ring").txn_id.apply(list)
+        rings = pd.DataFrame([{
+            "ring_id": s["ring_id"], "size": s["size"], "archetype": s["archetype"],
+            "evasions": list(s["evasions"]),
+            "first_inflow_ts": start + pd.Timedelta(seconds=s["first_inflow_s"]),
+            "month_introduced": s["month_introduced"], "held_out": s["held_out"],
+            "bucket": s["bucket"], "slow_level": s["slow_level"], "shared_traces": list(s["shared_traces"]),
+            "last_active_ts": start + pd.Timedelta(seconds=s["end_s"] - 1),
+            "txn_ids": list(ring_txns.get(s["index"], [])),
+        } for s in self.rings])
+        rings["first_inflow_ts"] = rings.first_inflow_ts.astype("datetime64[ns]")
+        rings["last_active_ts"] = rings.last_active_ts.astype("datetime64[ns]")
+
+        v = self.victims
+        victims = pd.DataFrame({
+            "victim_id": v.victim_id, "ring_id": v.ring_id,
+            "first_payment_ts": (start + pd.to_timedelta(v.first_s, unit="s")).astype("datetime64[ns]"),
+            "last_payment_ts": (start + pd.to_timedelta(v.last_s, unit="s")).astype("datetime64[ns]"),
+            "n_payments": v.n_payments.astype(np.int64), "total_amount": v.total_amount.astype(float),
+            "amount_per_payment": v.amount_per_payment.astype(float),
+            "interval_days": v.interval_s / DAY, "still_paying": v.still_paying.astype(bool),
+        })
+        return {"accounts": acc, "transactions": tx.drop(columns="ring"), "rings": rings, "victims": victims}
+
+    def pre_period(self, tx: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        """Synthetic 6-month pre-period (B1.5): average monthly in/out, taken from the account's
+        ordinary (non-ring) activity in months 1-2 with a little noise, scaled by how long the
+        account was open before month 1."""
+        rng = self.rng
+        m2 = int(self.mb[min(2, self.months)])
+        base = tx[(tx.ring < 0) & (tx.ts < self.start + pd.Timedelta(seconds=m2))]
+        out_ = base.groupby("src_account").amount.sum().reindex(self.ids).fillna(0).to_numpy()
+        in_ = base.groupby("dst_account").amount.sum().reindex(self.ids).fillna(0).to_numpy()
+        open_frac = np.clip(-self.open_s / (182 * DAY), 0, 1)
+        months = m2 / (self.mb[1] - self.mb[0])
+        noise = rng.lognormal(0, 0.1, (2, self.N))
+        return (np.round(in_ / months * open_frac * noise[0], 2), np.round(out_ / months * open_frac * noise[1], 2))
+
+
+def _finish_transactions(df: pd.DataFrame, ids, bank, devices, ips, rng, start) -> pd.DataFrame:
+    """Add txn ids, banks and the paying device / IP prefix (internal payers only)."""
+    bank_of = pd.Series(bank, index=ids)
+    pos = pd.Series(np.arange(len(ids)), index=ids)
+    n = len(df)
+    src_i = df.src.map(pos)
+    internal = src_i.notna().to_numpy()
+    si = src_i[internal].astype(np.int64).to_numpy()
+    first = rng.random(n) < 0.9
+    dev = np.full(n, None, dtype=object)
+    ip = np.full(n, None, dtype=object)
+    d0 = np.array([d[0] for d in devices], dtype=object)
+    d1 = np.array([d[-1] for d in devices], dtype=object)
+    i0 = np.array([x[0] for x in ips], dtype=object)
+    i1 = np.array([x[-1] for x in ips], dtype=object)
+    dev[internal] = np.where(first[internal], d0[si], d1[si])
+    ip[internal] = np.where(first[internal], i0[si], i1[si])
+    out = pd.DataFrame({
+        "txn_id": [f"T{i:08d}" for i in range(n)],
+        "ts": (start + pd.to_timedelta(df.ts.to_numpy(), unit="s")).astype("datetime64[ns]"),
+        "src_account": df.src.to_numpy(), "dst_account": df.dst.to_numpy(),
+        "src_bank": df.src.map(bank_of).fillna("external").to_numpy(),
+        "dst_bank": df.dst.map(bank_of).fillna("external").to_numpy(),
+        "amount": df.amount.to_numpy(dtype=float), "channel": df.channel.to_numpy(),
+        "exit_type": df.exit_type.to_numpy(), "exit_ref": df.exit_ref.to_numpy(),
+        "device_id": dev, "ip_prefix": ip, "ring": df.ring.to_numpy(dtype=np.int64),
+    })
+    out.loc[~internal, "exit_type"] = None              # only outflows from a bank account are exits
+    out.loc[~internal, "exit_ref"] = None
+    return out
 
 
 EVASIONS_ORDER = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
