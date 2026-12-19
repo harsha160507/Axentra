@@ -107,6 +107,8 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 ### What is next
 1. **P2 (about 30 min behind; planned 22:00–00:00, P1 gated 22:32)**: `core/features.py`, `core/score.py`, `core/reasons.py`; gate p2. Lean loop: builder → one targeted tester round → reviewer.
 2. Then P3 → P4 → P6 on Track D; P5 after P4 (solo), Streamlit fallback if past 3:30 AM.
+3. P6 notes (user decision): the attacker table gets a row "without identity features (account age, shared fingerprint, cohort)", because the generator makes mules young (median age 183 d vs ~1,000 d for honest accounts; an identity-only LightGBM reaches AUC 0.879).
+4. P3 / P4 / P6: filter `account_scores` to months 5-6 (or rebuild it from `scores` on test dates): 37.7% of strongest days fall in training months, where scores are in-sample.
 
 ## Build plan (timeline, IST)
 
@@ -182,6 +184,8 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
   - `fit_and_score(features, accounts, rings=None)`: additive kwarg. Training rows = scoring dates < 1 May. Mule rows with no own flow in the last 30 days are left out of training; with `rings`, so are mule rows before the ring's first inflow (labels only, never a feature).
   - Outputs: `data/scores.parquet` (daily: account_id, scoring_date, p_mule, band, score_alone = p_mule), `data/account_scores.parquet` (strongest day per account, incl. `scoring_date`), `data/reasons.parquet` (account_id, code, strength, txn_ids, text, fired), `data/counter_evidence.parquet`, `data/model_lgbm.txt`. `account_scores` takes the strongest day over **all** dates (train-month rows are in-sample); P6 should filter to test months itself.
   - Reasons are explained at the account's strongest day and cite its txns from the 30 days before (widened to 90). B4.1 thresholds are kept as written (p95 / p99 / p5, ≥ 0.8, ≥ 0.9, 30 d and 10×). When fewer than 3 rules fire, the strongest remaining rules **with evidence** fill to 3, marked `fired = False` and "(below threshold)" in the text, strength kept below every fired code. `CROSS_BANK_LINK` never fires before P4.
+  - Reason-code extension of the B4.1 table (user decision, P2 tester round): `YOUNG_IN_COHORT` (account age <= p25 of all accounts of the same bank and type on that date, and `cohort_size_pct` >= p75; cites the account's earliest txns) and `YOUNG_SHARED_ID` (same age test, and `shared_fp_undeclared_pct` >= p75; names the shared device/IP ids and cites txns made from them, else the earliest txns). They explain the model's top features (`account_age_days`, `shared_fp_undeclared_pct`, `cohort_size_pct`), which no B4.1 code covered. `SHARED_FINGERPRINT` text names the shared device/IP ids. `FAST_FORWARD` takes the strongest (lowest peer percentile) of its 1d / 7d / 30d median-delay windows. Counter-evidence `repeat_counterparties` fires at >= p90 of peers (was p50).
+  - Training labels: every row of a held-out ring (`rings.held_out`, else the `trading_wash` archetype in `accounts`) is NaN, whatever its timing. LightGBM runs with `deterministic=True, force_row_wise=True`.
 
 ## Commands
 - `python tasks.py check | data [--small] | features | rings | join | eval | all | api | gate pN | status`
