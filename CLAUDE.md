@@ -66,7 +66,7 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 
 | Phase | Serves | Status | Tests (file) | Result shown at the gate |
 |---|---|---|---|---|
-| P0 Setup | all | **In progress** (structure, config, contracts, tests, gate runner, this file done 19 Dec 19:40; venv + deps + Vite + gate pending) | `test_p0_setup.py` | `results/p0_env.md`: package versions, Leiden or Louvain fallback, UI scaffold |
+| P0 Setup | all | **Done** (19 Dec 20:04, gate PASS, 23/23) | `test_p0_setup.py` | `results/p0_env.md`: Python 3.13.2, leidenalg 0.12.0 (no Louvain fallback), lightgbm 4.7.0, igraph 1.0.0; UI scaffold present |
 | P1 Generator + attacker | all | Not started | `test_p1_generator.py` | `results/p1_data_summary.md`: counts vs B1.1, rings per bucket/evasion, txns/account/month, **baseline AUC < 0.95** |
 | P2 Features, score, reasons | all | Not started | `test_p2_score.py` | `results/p2_score_summary.md`: band counts, train AUC, top flag with its 3–6 reason codes and txn IDs |
 | P3 Edges, growth, Leiden | **link edges** | Not started | `test_p3_rings.py` | `results/spine_demo.md`: one split_shared ring, links off (pairs) vs on (one ring), each link's type + evidence |
@@ -77,25 +77,19 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 | P8 Submission | submit | Not started | `test_p7_p8_release.py` (p8) | README with real numbers; 7-slide PPT; backup video |
 | P9 Submit | submit | Not started | (checklist) | form submitted with problem ID FIN06 |
 
-### What has been done (19 Dec, P0 so far)
+### What P0 delivered (19 Dec)
 - Read DETAILS.md (v5 spec), BUILD_PHASES.md and the v2/v3 drafts; repo laid out at this folder's root per DETAILS A7 (`gen/ core/ xbank/ eval/ api/ ui/ ui_fallback/ data/ results/ tests/ tools/`).
 - `gen/config.yaml`: B1.1 numbers (`full`) + a `small` test scale, seed `20261219`, split and held-out rules, min ring size 4 for split/two-bank.
 - Real already: `gen.generator.load_config`, `eval/split.py` (month arithmetic, train 1–4 / test 5–6), `core.score.band_of` + cut-offs, `core.links.combined_strength` / `is_strong` + weights. Everything else is a typed stub naming its phase.
-- Tests for **every** phase written up front (74 test functions, ~95 cases with parameters, P0–P8; none run yet: packages not installed). `tasks.py` (Windows-friendly runner, `Makefile` wraps it), `tools/phase_report.py` (gates + reports), `requirements.txt`, `pyproject.toml` (markers), `.gitignore`, `.env.example`.
-- Not done yet: `.venv`, package install, Vite scaffold, P0 gate run, `git init`.
+- Tests for **every** phase written up front (74 test functions, ~95 cases with parameters, P0–P8). `tasks.py` (Windows-friendly runner, `Makefile` wraps it), `tools/phase_report.py` (gates + reports), `requirements.txt`, `pyproject.toml` (markers), `.gitignore`, `.env.example`.
+- `.venv` (Python 3.13.2) with every package in `requirements.txt`; leidenalg imports, so Leiden is used (no Louvain fallback).
+- `ui/`: Vite React template (Node 26.8.2, npm 11.19.1) + `react-force-graph-2d`, `recharts`; `npm run build` works.
+- Gate p0 PASS (23 passed); P1+ tests red as expected (`NotImplementedError`).
+- Git: https://github.com/harsha160507/axentra, branch `main`, 8 commits. The two old `.docx` drafts are gitignored (`/*.docx`, local reference only).
 
 ### What is next
-1. **Finish P0 (by 20:00):**
-   ```
-   py -3.13 -m venv .venv && .venv\Scripts\activate
-   pip install -r requirements.txt
-   python -c "import leidenalg"            # if this fails: Louvain fallback, note it under Decisions
-   npm create vite@latest ui -- --template react && cd ui && npm i react-force-graph-2d recharts
-   python tasks.py gate p0                 # must PASS (P1+ tests stay red: expected)
-   git init && git add . && git commit -m "P0: setup"
-   ```
-2. **P1 (20:00–22:00)**: generator (lookalikes first, then background, then rings + evasions), attacker `eligible`/`apply_scenario`, `eval.baseline.baseline_auc`; `python tasks.py data` must also write `results/p1_data_summary.md`. Gate p1. If AUC ≥ 0.95, fix the generator, not the model.
-3. Then P2 → P3 → P4 → P6 on Track D; P5 on Track U in parallel (solo: P5 after P4, Streamlit fallback if past 3:30 AM).
+1. **P1 (20:00–22:00)**: generator (lookalikes first, then background, then rings + evasions), attacker `eligible`/`apply_scenario`, `eval.baseline.baseline_auc`; `python tasks.py data` must also write `results/p1_data_summary.md`. Gate p1. If AUC ≥ 0.95, fix the generator, not the model.
+2. Then P2 → P3 → P4 → P6 on Track D; P5 on Track U in parallel (solo: P5 after P4, Streamlit fallback if past 3:30 AM).
 
 ## Build plan (timeline, IST)
 
