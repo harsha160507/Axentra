@@ -9,13 +9,14 @@ Joined rescoring: the P2 model was trained with `xbank_ring_neighbours = 0`, so 
 re-run the model. It adds the cross-bank evidence the join reveals to the own-bank score as a
 noisy-OR (each term in [0, 1), so the joined score never falls below the score alone):
 
-    score_joined = 1 - (1 - score_alone) * prod over cross-bank neighbours y (1 - term_y)
-    term_y = 1 - (1 - XBANK_MONEY_WEIGHT * v(y)) * (1 - link_strength(x, y) * v(y))
+    score_joined = 1 - (1 - score_alone) * prod over cross-bank neighbours y (1 - strength(x, y) * v(y))
 
 where v(y) is the band value the other bank disclosed for y (clear 0, monitor 0.45, freeze 0.725,
-escalate 0.925: band midpoints), the money part counts when the pair's money is >= 5% of x's flow,
-and the link part needs both ends disclosed (their evidence refs meet at the service), with
-passport merchants' links weighted x 0.4.
+escalate 0.925: band midpoints) and strength(x, y) = 1 - prod(1 - w) over the pair's cross-bank
+traces: P3 link types plus a cross-bank money edge (>= 5% of x's flow, weight 0.35; on its own it
+lifted ~200 honest accounts for ~25 mules). A pair counts only with both ends disclosed (their evidence refs meet at the service) and a
+combined strength >= 0.55 (P3's strong-link rule: weak links alone, e.g. a shared busy ATM, lifted
+~1,500 honest accounts), with passport merchants' links weighted x 0.4 before combining.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from core.links import MONEY_EDGE_MIN_SHARE, combine_links, money_edges, test_month_account_scores
+from core.links import MONEY_EDGE_MIN_SHARE, STRONG_LINK, combine_links, money_edges, test_month_account_scores
 from core.score import ACTION_BANDS, bands_of
 from xbank import passport as passport_mod
 from xbank.tokens import tokenize, tokenize_many
@@ -33,7 +34,8 @@ from xbank.tokens import tokenize, tokenize_many
 # The only fields that may cross per token (B5.1). Raw account_id, names, balances never cross.
 SHARED_FIELDS = ("token", "band", "reason_codes", "link_evidence_refs", "passport_claim")
 BAND_VALUE = {"clear": 0.0, "monitor": 0.45, "freeze": 0.725, "escalate": 0.925}
-XBANK_MONEY_WEIGHT = 0.5               # a disclosed cross-bank partner holding >= 5% of x's flow
+XBANK_MONEY_WEIGHT = 0.35              # a cross-bank money edge (>= 5% of x's flow) = one mid trace, like common_exit
+XBANK_LINK_MIN = STRONG_LINK           # same rule as ring growth: one weak link never joins (P3)
 EVIDENCE_LINK_TYPES = ("common_source", "common_exit", "shared_fingerprint")   # refs that can meet across banks
 REF_PREFIX = "ref:"                    # evidence refs are tokenised too (merchant refs are account ids)
 JOINED_COLUMNS = ("account_id", "bank", "token", "score_alone", "score_joined", "band_alone", "band_joined",
@@ -230,8 +232,11 @@ def _combine_terms(x, y, terms) -> pd.DataFrame:
     return df.groupby(["x", "y"], as_index=False).log_keep.sum()
 
 
-def score_with_context(ctx: JoinContext, threshold: float, passports=None) -> pd.DataFrame:
-    """JOINED_COLUMNS for every account at one share threshold."""
+def score_with_context(ctx: JoinContext, threshold: float, passports=None, min_strength: float = XBANK_LINK_MIN) -> pd.DataFrame:
+    """JOINED_COLUMNS for every account at one share threshold.
+
+    `min_strength` = 0 is the loose variant (every cross-bank trace counts, also a lone weak one),
+    reported next to the default to show what the strong-link rule costs and saves."""
     own = ctx.own
     claims = passport_claims(passports)
     svc = MatchingService()
@@ -258,16 +263,21 @@ def score_with_context(ctx: JoinContext, threshold: float, passports=None) -> pd
 
     tok = ctx.tok
     parts = []
+    # a cross-bank money edge is one trace (weight XBANK_MONEY_WEIGHT) of the pair, seen by both
+    # banks as a payment token the other side disclosed; it joins only with other traces (>= 0.55)
     mt = ctx.money_terms
-    if len(mt):
-        ty = mt.y.map(tok)
-        v = ty.map(told).map(BAND_VALUE).fillna(0.0).to_numpy()
-        parts.append(_combine_terms(mt.x.to_numpy(), mt.y.to_numpy(), XBANK_MONEY_WEIGHT * v))
+    mt = mt[mt.y.map(tok).isin(told.keys()) & mt.x.map(tok).isin(disclosed)]
+    lo, hi = np.minimum(mt.x.to_numpy(), mt.y.to_numpy()), np.maximum(mt.x.to_numpy(), mt.y.to_numpy())
+    money_links = pd.DataFrame({"a": lo, "b": hi, "type": "xbank_money", "weight": XBANK_MONEY_WEIGHT,
+                                "evidence": [[] for _ in range(len(mt))]}).drop_duplicates(["a", "b"])
     lk = ctx.raw_links
     if len(lk):
         lk = passport_mod.apply(lk, passports)
-        both = lk.a.map(tok).isin(disclosed) & lk.b.map(tok).isin(disclosed)
-        comb = combine_links(lk[both])
+        lk = lk[lk.a.map(tok).isin(disclosed) & lk.b.map(tok).isin(disclosed)]
+    lk = pd.concat([lk, money_links], ignore_index=True) if len(money_links) else lk
+    if len(lk):
+        comb = combine_links(lk)
+        comb = comb[comb.strength >= min_strength]
         if len(comb):
             for x, y in (("a", "b"), ("b", "a")):
                 v = comb[y].map(tok).map(band_of).map(BAND_VALUE).fillna(0.0).to_numpy()
@@ -325,7 +335,8 @@ def md_table(df) -> str:
     return "\n".join(rows)
 
 
-def summary_text(curve, curve_off, op, js, passports, withdrawn, accounts, rings, head) -> str:
+def summary_text(curve, curve_off, op, js, passports, withdrawn, accounts, rings, head, curve_loose=None,
+                 alone=None) -> str:
     from xbank.disclosure import active_rings
     mule = accounts.set_index("account_id").is_mule
     js = js.assign(is_mule=js.account_id.map(mule).fillna(False).astype(bool))
@@ -336,6 +347,13 @@ def summary_text(curve, curve_off, op, js, passports, withdrawn, accounts, rings
          f"{op.threshold}, plus counterparty tokens on its cross-bank payments, which carry no fields).", "",
          "## Disclosure curve (passports on)", "", md_table(curve), "",
          "## Same sweep with passports off", "", md_table(curve_off), "",
+         "## Loose variant: every cross-bank trace counts (no strong-link rule)", "",
+         "Shown to price the rule, not used: it buys a few points of ring detection with many honest "
+         "customers frozen.", "", md_table(curve_loose) if curve_loose is not None else "(not run)", "",
+         (f"Ring detection with each bank alone: {100 * alone:.1f}% (B8.1: at least one member at freeze+). "
+          "The own-account model already reaches most rings, so under this metric the strict join adds "
+          "little; its value is the cross-bank evidence and the whole-ring view, at a disclosure cost "
+          "shown above." if alone is not None else ""), "",
          "## Scores alone vs joined (all 40k accounts, operating point)", "",
          "| band | alone | joined |", "|---|---|---|"]
     for b in ("clear", "monitor", "freeze", "escalate"):
@@ -400,14 +418,18 @@ def main() -> None:
           f"links ({time.perf_counter() - t0:.0f}s)")
     curve = disclosure.sweep_with_context(ctx, accounts, rings, passports=passports)
     curve_off = disclosure.sweep_with_context(ctx, accounts, rings, passports=None)
+    curve_loose = disclosure.sweep_with_context(ctx, accounts, rings, passports=passports, min_strength=0.0)
+    curve_loose.to_csv(RESULTS_DIR / "disclosure_curve_loose.csv", index=False)
     RESULTS_DIR.mkdir(exist_ok=True)
     curve.to_csv(RESULTS_DIR / disclosure.CURVE_CSV, index=False)
     curve_off.to_csv(RESULTS_DIR / "disclosure_curve_passports_off.csv", index=False)
-    disclosure.plot(curve, RESULTS_DIR / disclosure.CURVE_PNG, alone=disclosure.alone_rate(ctx, accounts, rings))
+    disclosure.plot(curve, RESULTS_DIR / disclosure.CURVE_PNG, alone=disclosure.alone_rate(ctx, accounts, rings),
+                    loose=curve_loose)
     op = disclosure.operating_point(curve)
     js = score_with_context(ctx, float(op.threshold), passports)
     js.to_parquet(DATA_DIR / "joined_scores.parquet", index=False)
     head = disclosure.headline(curve)
-    SUMMARY_PATH.write_text(summary_text(curve, curve_off, op, js, issued, withdrawn, accounts, rings, head),
+    SUMMARY_PATH.write_text(summary_text(curve, curve_off, op, js, issued, withdrawn, accounts, rings, head,
+                                         curve_loose, disclosure.alone_rate(ctx, accounts, rings)),
                             encoding="utf-8")
     print(f"[join] {head} ({time.perf_counter() - t0:.0f}s)")
