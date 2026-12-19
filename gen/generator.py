@@ -554,6 +554,116 @@ class _World:
         self.victims = v
 
 
+    # ---- background activity ---------------------------------------------------------------
+
+    def events(self, idx, rate) -> tuple[np.ndarray, np.ndarray]:
+        """Poisson(`rate` per month) event times for each account in `idx`, after it was opened."""
+        rng = self.rng
+        idx = np.asarray(idx, dtype=np.int64)
+        rate = np.broadcast_to(np.asarray(rate, dtype=float), idx.shape)
+        acc, ts = [], []
+        for m in range(self.months):
+            a0, a1 = int(self.mb[m]), int(self.mb[m + 1])
+            lo = np.maximum(a0, self.open_s[idx] + DAY)
+            frac = np.clip((a1 - lo) / (a1 - a0), 0, 1)
+            n = rng.poisson(rate * frac)
+            rep = np.repeat(np.arange(len(idx)), n)
+            if len(rep) == 0:
+                continue
+            lo_r = lo[rep]
+            day0 = lo_r + (rng.random(len(rep)) * (a1 - lo_r)).astype(np.int64)
+            t = day0 // DAY * DAY + _diurnal_seconds(rng, len(rep))
+            acc.append(idx[rep])
+            ts.append(np.clip(t, lo_r, a1 - 1))
+        if not acc:
+            return np.array([], dtype=np.int64), np.array([], dtype=np.int64)
+        return np.concatenate(acc), np.concatenate(ts)
+
+    def monthly(self, idx, day_lo=1, day_hi=3, hour_lo=9, hour_hi=13) -> tuple[np.ndarray, np.ndarray]:
+        """One event per account per month on a fixed-ish day (salary, rent), after opening."""
+        rng = self.rng
+        idx = np.asarray(idx, dtype=np.int64)
+        acc, ts = [], []
+        for m in range(self.months):
+            t = (self.mb[m] + rng.integers(day_lo - 1, day_hi, size=len(idx)) * DAY
+                 + rng.integers(hour_lo * HOUR, hour_hi * HOUR, size=len(idx)))
+            ok = t > self.open_s[idx] + DAY
+            acc.append(idx[ok])
+            ts.append(t[ok])
+        return np.concatenate(acc), np.concatenate(ts)
+
+    def individuals(self) -> np.ndarray:
+        return np.flatnonzero(self.atype == "individual")
+
+    def honest_individuals(self) -> np.ndarray:
+        return np.flatnonzero((self.atype == "individual") & (self.ring_of < 0))
+
+    def monthly_income(self, idx) -> np.ndarray:
+        med = np.array([0, 12_000, 25_000, 45_000, 80_000, 150_000], dtype=float)
+        return med[self.income[idx]]
+
+    def salaries(self) -> None:
+        """Payroll employers pay their staff on the same days (an innocent lockstep); others are paid
+        by outside employers or live on small UPI receipts."""
+        rng, tx = self.rng, self.tx
+        free = self.honest_individuals()
+        free = free[self.arch[free] == "regular"]
+        free = rng.permutation(free)
+        self.employee_of = np.full(self.N, -1, dtype=np.int64)
+        pos = 0
+        self.staff = []
+        for e in self.employers:
+            n = int(rng.integers(8, 26))
+            staff = free[pos:pos + n]
+            pos += n
+            self.employee_of[staff] = e
+            # salary-account drive: half the staff opened together at one branch through one agent
+            drive = staff[rng.random(len(staff)) < 0.5]
+            day = -int(rng.integers(30, 900)) * DAY
+            for b in BANKS:
+                sel = drive[self.bank[drive] == b]
+                if len(sel):
+                    br = int(rng.integers(0, self.branches[b]))
+                    self.branch[sel] = f"{b}-BR{br:03d}"
+                    self.agent[sel] = f"{b}-AG{br:03d}0"
+                    self.open_s[sel] = day + rng.integers(0, 2 * DAY, size=len(sel))
+            self.staff.append(staff)
+
+        ind = self.individuals()
+        ind = ind[self.arch[ind] != "slow_saver"]
+        mule = self.ring_of[ind] >= 0
+        u = rng.random(len(ind))
+        employee = self.employee_of[ind] >= 0
+        outside = ~employee & np.where(mule, u < 0.45, u < 0.6)
+        selfemp = ~employee & ~outside & np.where(mule, u < 0.65, u < 0.85)
+
+        # staff salaries: same day for one employer, NEFT
+        a, t = self.monthly(ind[employee], 1, 2, 10, 12)
+        amt = self.monthly_income(a) * rng.lognormal(0, 0.15, len(a))
+        tx.emit(self.ids[self.employee_of[a]], self.ids[a], t, np.round(amt, 0), "NEFT", "bank_transfer", self.ids[a])
+        # outside employers
+        a, t = self.monthly(ind[outside], 1, 5, 9, 18)
+        amt = self.monthly_income(a) * rng.lognormal(0, 0.2, len(a))
+        tx.emit(rng.choice(self.ext_employers, len(a)), self.ids[a], t, np.round(amt, 0), "NEFT")
+        # self-employed: several small receipts from outside people
+        a, t = self.events(ind[selfemp], 4.0)
+        amt = self.monthly_income(a) / 4 * rng.lognormal(0, 0.6, len(a))
+        tx.emit(rng.choice(self.ext_people, len(a)), self.ids[a], t, np.round(amt, 0),
+                _upi_or_imps(amt, rng))
+
+        # employers: revenue in from clients, salaries out (above), vendors out
+        payroll = np.array([self.monthly_income(st).sum() for st in self.staff])
+        for e, pay in zip(self.employers, payroll):
+            a, t = self.events(np.full(int(rng.integers(2, 7)), e), 1.0)
+            if len(a):
+                amt = pay * 1.15 / max(1, len(a) / self.months) * rng.lognormal(0, 0.3, len(a))
+                tx.emit(rng.choice(self.ext_clients, len(a)), self.ids[a], t, np.round(amt, 0), "NEFT")
+            a, t = self.events(np.array([e]), 4.0)
+            amt = pay * 0.1 * rng.lognormal(0, 0.5, len(a))
+            dst = rng.choice(self.ext_suppliers, len(a))
+            tx.emit(self.ids[a], dst, t, np.round(amt, 0), "NEFT", "bank_transfer", dst)
+
+
 EVASIONS_ORDER = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
 RARE_EMAIL_PATTERNS = ("first####@protonmail", "rand######@tempmail", "name.####@yandex", "xx#####@mailfence")
 
