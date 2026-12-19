@@ -131,6 +131,76 @@ def test_split_shared_pairs_never_pay_each_other(small_world):
     assert max(len(c) for c in nx.connected_components(g)) <= 2
 
 
+def _txns_before_open(world) -> int:
+    opened = world["accounts"].set_index("account_id").open_date
+    tx = world["transactions"]
+    n = 0
+    for col in ("src_account", "dst_account"):
+        od = tx[col].map(opened)
+        n += int((od.notna() & (tx.ts < od)).sum())
+    return n
+
+
+def _split_clean_crossings(world) -> list:
+    """(ring, trace, value) for every device, IP prefix, rare email pattern, exit_ref or victim that
+    members of two different pairs of a split_clean ring have in common. Pairs are consecutive
+    members in account-id order (`ring_networks`), as both the generator and the attacker cut them."""
+    acc, tx, rings = world["accounts"], world["transactions"], world["rings"]
+    by_id = tx.set_index("txn_id")
+    out = []
+    for r in rings[rings.evasions.apply(lambda e: "split_clean" in list(e))].itertuples():
+        mem = acc[acc.ring_id == r.ring_id].sort_values("account_id")
+        ids = set(mem.account_id)
+        pair = {a: i for i, net in enumerate(G.ring_networks(list(mem.account_id), ["split_clean"])) for a in net}
+        seen: dict = {}
+        for a, devs, ips, mail in zip(mem.account_id, mem.device_ids, mem.ip_prefixes, mem.email_pattern):
+            for d in devs:
+                seen.setdefault(("device", d), set()).add(pair[a])
+            for ip in ips:
+                seen.setdefault(("ip", ip), set()).add(pair[a])
+            if mail in G.RARE_EMAIL_PATTERNS:
+                seen.setdefault(("email", mail), set()).add(pair[a])
+        flow = by_id.loc[list(r.txn_ids)]
+        for s, d, ref in zip(flow.src_account, flow.dst_account, flow.exit_ref):
+            if s in ids and pd.notna(ref):
+                seen.setdefault(("exit", ref), set()).add(pair[s])
+            elif d in ids:
+                seen.setdefault(("victim", s), set()).add(pair[d])
+        out += [(r.ring_id, kind, val) for (kind, val), ps in seen.items() if len(ps) > 1]
+    return out
+
+
+def test_no_txn_before_open_date(small_world):
+    assert _txns_before_open(small_world) == 0
+
+
+def test_amounts_positive(small_world):
+    assert (small_world["transactions"].amount > 0).all()
+
+
+def test_split_clean_pairs_share_nothing(small_world):
+    assert (small_world["rings"].evasions.apply(lambda e: "split_clean" in list(e))).any()
+    assert _split_clean_crossings(small_world) == []
+
+
+@pytest.mark.parametrize("scenario", ["plain", "split_shared", "split_clean", "two_banks", "multi_exit",
+                                      "slow_days", "slow_weeks", "slow_months", "all_evasions"])
+def test_attacker_no_txn_before_open_and_amounts_positive(small_world, scenario):
+    from gen.attacker import apply_scenario
+    out = apply_scenario(small_world, scenario, seed=3)
+    assert _txns_before_open(out) == 0
+    assert (out["transactions"].amount > 0).all()
+    assert out["transactions"].txn_id.is_unique
+    kept = set(out["transactions"].txn_id)
+    assert all(t in kept for ids in out["rings"].txn_ids for t in ids)
+
+
+def test_attacker_split_clean_pairs_share_nothing(small_world):
+    from gen.attacker import apply_scenario
+    for seed in (3, 7):
+        assert _split_clean_crossings(apply_scenario(small_world, "split_clean", seed=seed)) == []
+
+
 # ---- full data (gate) ----
 
 @pytest.mark.full
@@ -162,3 +232,10 @@ def test_full_baseline_not_near_perfect(full_world):
     from eval.baseline import TOO_EASY_AUC, baseline_auc
     auc = baseline_auc(full_world, months=(1, 2, 3, 4))
     assert auc < TOO_EASY_AUC, f"baseline AUC {auc:.3f}: generator too easy, fix the generator"
+
+
+@pytest.mark.full
+def test_full_planted_world_is_consistent(full_world):
+    assert _txns_before_open(full_world) == 0
+    assert (full_world["transactions"].amount > 0).all()
+    assert _split_clean_crossings(full_world) == []
