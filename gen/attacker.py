@@ -5,6 +5,13 @@ Same victims and amounts, new structure.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+
+from gen import generator as G
+
 EVASIONS = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
 
 # B8.3 rows, in table order. The 50-100 row is reported as a count only.
@@ -29,9 +36,51 @@ SIZE_GE_4_SCENARIOS = ("split_shared", "split_clean", "two_banks", "all_evasions
 COUNT_ONLY_SCENARIOS = ("size_50_100",)
 
 
+MIN_SPLIT_SIZE = 4
+SIZE_BUCKETS = {"size_3_5": (3, 5), "size_6_20": (6, 20), "size_50_100": (50, 100)}
+# rows that read the planted world as it is (grouped by size, held-out archetype, merchant hubs)
+PASSTHROUGH_SCENARIOS = tuple(SIZE_BUCKETS) + ("held_out_trading_wash", "merchant_hub_passports_off",
+                                               "merchant_hub_passports_on")
+
+
 def eligible(rings, scenario: str):
     """Boolean Series over `rings`: which planted rings this scenario may use."""
-    raise NotImplementedError("phase 1: attacker")
+    if scenario not in SCENARIOS:
+        raise KeyError(f"unknown scenario {scenario!r}")
+    size = rings["size"]
+    if scenario in SIZE_GE_4_SCENARIOS:
+        return size >= MIN_SPLIT_SIZE
+    if scenario in SIZE_BUCKETS:
+        lo, hi = SIZE_BUCKETS[scenario]
+        return (size >= lo) & (size <= hi)
+    if scenario == "held_out_trading_wash":
+        return rings["archetype"] == "trading_wash"
+    if scenario.startswith("merchant_hub"):
+        return pd.Series(False, index=rings.index)   # these rows use lookalike merchants, not rings
+    return pd.Series(True, index=rings.index)       # plain, multi_exit, slow_*
+
+
+def scenario_evasions(scenario: str, rng: np.random.Generator) -> tuple[list, str | None, list]:
+    """(evasions, slow_level, shared_traces) a ring gets when rebuilt under `scenario`."""
+    def traces():
+        k = int(rng.integers(2, 5))
+        return sorted(rng.choice(G.SPLIT_TRACES, size=k, replace=False).tolist(), key=G.SPLIT_TRACES.index)
+
+    if scenario == "plain":
+        return [], None, []
+    if scenario.startswith("slow_"):
+        return ["slow"], scenario.split("_", 1)[1], []
+    if scenario == "split_shared":
+        return ["split_shared"], None, traces()
+    if scenario == "all_evasions":
+        return ["split_shared", "two_banks", "multi_exit", "slow"], str(rng.choice(G.SLOW_LEVELS)), traces()
+    return [scenario], None, []
+
+
+def _clock():
+    cfg = G.load_config("full")
+    start = pd.Timestamp(cfg["start_date"])
+    return start, int(G._month_bounds(start, int(cfg["months"]))[-1])
 
 
 def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
@@ -39,4 +88,127 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
 
     Victims and their payment amounts are unchanged; only ring structure, exits and timing move.
     """
-    raise NotImplementedError("phase 1: attacker")
+    if scenario not in SCENARIOS:
+        raise KeyError(f"unknown scenario {scenario!r}")
+    out = {k: v.copy() for k, v in tables.items()}
+    if scenario in PASSTHROUGH_SCENARIOS:
+        return out
+    rng = np.random.default_rng(seed)
+    start, T = _clock()
+    acc, tx, rings, victims = out["accounts"], out["transactions"], out["rings"], out["victims"]
+    acc = acc.reset_index(drop=True)
+    elig = eligible(rings, scenario).to_numpy()
+
+    def seen(channel, pred=None):
+        sel = tx[tx.channel == channel]
+        vals = sel.dst_account if pred is None else sel.dst_account[pred(sel)]
+        return np.array(sorted(vals.dropna().unique()), dtype=object)
+
+    env = SimpleNamespace(
+        T=T, atms=seen("ATM"), exchanges=seen("CRYPTO"), wallets=seen("WALLET"),
+        colluding=seen("QR", lambda d: d.dst_bank == "external"))
+
+    drop = set(t for ids in rings.loc[elig, "txn_ids"] for t in ids)
+    tx = tx[~tx.txn_id.isin(drop)]
+
+    ids = acc.account_id.to_numpy(dtype=object)
+    pos = pd.Series(np.arange(len(acc)), index=ids)
+    bank = acc.bank.to_numpy(dtype=object).copy()
+    devices = [list(d) for d in acc.device_ids]
+    ips = [list(x) for x in acc.ip_prefixes]
+    open_date = acc.open_date.to_numpy().copy()
+    branch = acc.branch_id.to_numpy(dtype=object).copy()
+    agent = acc.onboarding_agent_id.to_numpy(dtype=object).copy()
+    changed_dev: list[int] = []
+
+    v = victims.copy()
+    v["first_s"] = ((v.first_payment_ts - start).dt.total_seconds()).round().astype(np.int64)
+    v["interval_s"] = (v.interval_days * G.DAY).round().astype(np.int64)
+    by_ring = {rid: g for rid, g in v.groupby("ring_id", sort=False)}
+    members_of = {rid: g.index.to_numpy() for rid, g in acc[acc.ring_id.notna()].groupby("ring_id", sort=False)}
+
+    buf = G._Tx()
+    new_ev, new_slow, new_tr, new_held = [], [], [], []
+    for i, r in enumerate(rings.itertuples(index=False)):
+        if not elig[i]:
+            new_ev.append(list(r.evasions)); new_slow.append(r.slow_level)
+            new_tr.append(list(r.shared_traces)); new_held.append(bool(r.held_out))
+            continue
+        evs, level, traces = scenario_evasions(scenario, rng)
+        m = members_of[r.ring_id]
+        first_s = int((r.first_inflow_ts - start).total_seconds())
+        # where members bank
+        if "two_banks" in evs:
+            a = "A" if rng.random() < 0.5 else "B"
+            b = "B" if a == "A" else "A"
+            bank[m] = [a if j % 2 == 0 else b for j in range(len(m))]
+        else:
+            bank[m] = bank[m[0]]
+        nets = G.ring_networks(m, evs)
+        if "split_clean" in evs:                       # no trace shared across pairs
+            for j in m:
+                devices[j] = [f"D{G._hex(rng, 1)[0]}"]
+                ips[j] = [f"{rng.integers(1, 224)}.{rng.integers(0, 256)}.{rng.integers(0, 256)}"]
+                days = int(rng.integers(30, 5 * 365))
+                open_date[j] = np.datetime64(start + pd.Timedelta(seconds=first_s - days * G.DAY), "ns")
+                br = int(rng.integers(0, 40))
+                branch[j] = f"{bank[j]}-BR{br:03d}"
+                agent[j] = f"{bank[j]}-AG{br:03d}{rng.integers(0, 3)}"
+            changed_dev.extend(m.tolist())
+        if "devices" in traces:
+            d = f"D{G._hex(rng, 1)[0]}"
+            ip = f"{rng.integers(1, 224)}.{rng.integers(0, 256)}.{rng.integers(0, 256)}"
+            for net in nets:
+                j = net[0]
+                devices[j] = [d] + [x for x in devices[j] if x != d]
+                ips[j] = [ip] + [x for x in ips[j] if x != ip]
+                changed_dev.append(int(j))
+        if "onboarding" in traces:
+            when = first_s - int(rng.integers(21, 70)) * G.DAY
+            for bk in ("A", "B"):
+                sel = m[bank[m] == bk]
+                br = int(rng.integers(0, 40))
+                branch[sel] = f"{bk}-BR{br:03d}"
+                agent[sel] = f"{bk}-AG{br:03d}0"
+                for j in sel:
+                    open_date[j] = np.datetime64(start + pd.Timedelta(seconds=when + int(rng.integers(0, 14 * G.DAY))), "ns")
+        spec = {"index": i, "archetype": r.archetype, "evasions": evs, "slow_level": level, "shared_traces": traces}
+        G.ring_flow(env, spec, ids[m], by_ring[r.ring_id], rng, buf)
+        new_ev.append(evs); new_slow.append(level); new_tr.append(traces)
+        new_held.append(r.archetype in G.HELD_OUT_ARCHETYPES or "split_clean" in evs)
+
+    acc["bank"] = bank
+    acc["device_ids"] = pd.Series(devices, dtype=object)
+    acc["ip_prefixes"] = pd.Series(ips, dtype=object)
+    acc["open_date"] = open_date
+    acc["branch_id"] = branch
+    acc["onboarding_agent_id"] = agent
+
+    new = buf.frame().sort_values(["ts", "src", "dst", "amount"], kind="mergesort").reset_index(drop=True)
+    offset = int(tables["transactions"].txn_id.str[1:].astype(np.int64).max()) + 1 if len(tables["transactions"]) else 0
+    new = G._finish_transactions(new, ids, bank, devices, ips, rng, start, id_offset=offset)
+    ring_txns = new.groupby("ring").txn_id.apply(list)
+    new = new.drop(columns="ring")
+
+    # banks and paying devices follow the (possibly) moved accounts
+    bank_of = pd.Series(bank, index=ids)
+    tx = tx.copy()
+    tx["src_bank"] = tx.src_account.map(bank_of).fillna("external").to_numpy()
+    tx["dst_bank"] = tx.dst_account.map(bank_of).fillna("external").to_numpy()
+    if changed_dev:
+        moved = tx.src_account.isin(set(ids[changed_dev]))
+        si = tx.loc[moved, "src_account"].map(pos).to_numpy()
+        tx.loc[moved, "device_id"] = [devices[j][0] for j in si]
+        tx.loc[moved, "ip_prefix"] = [ips[j][0] for j in si]
+
+    allt = pd.concat([tx, new], ignore_index=True)
+    allt = allt.sort_values(["ts", "txn_id"], kind="mergesort").reset_index(drop=True)
+
+    rings = rings.copy()
+    rings["evasions"] = new_ev
+    rings["slow_level"] = new_slow
+    rings["shared_traces"] = new_tr
+    rings["held_out"] = new_held
+    rings["txn_ids"] = [list(ring_txns.get(i, [])) if elig[i] else list(t) for i, t in enumerate(rings.txn_ids)]
+    out.update(accounts=acc, transactions=allt, rings=rings)
+    return out
