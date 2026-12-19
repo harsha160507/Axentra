@@ -664,6 +664,129 @@ class _World:
             tx.emit(self.ids[a], dst, t, np.round(amt, 0), "NEFT", "bank_transfer", dst)
 
 
+    def _transfer(self, a, dst_ids, t, amt) -> None:
+        """Internal or outside bank transfer from accounts `a` (indices) to ids `dst_ids`."""
+        amt = np.round(np.asarray(amt, dtype=float), 0)
+        self.tx.emit(self.ids[a], dst_ids, t, amt, _upi_or_imps(amt, self.rng), "bank_transfer", dst_ids)
+
+    def _cash(self, a, t, amt) -> None:
+        atm = self.atms[self.home_atm[a, self.rng.integers(0, 2, len(a))]]
+        self.tx.emit(self.ids[a], atm, t, np.maximum(500, np.round(np.asarray(amt) / 500) * 500), "ATM", "cash", atm)
+
+    def lookalike_flows(self) -> None:
+        rng, tx = self.rng, self.tx
+        honest = self.honest_individuals()
+
+        # households: members chip in to the shared pot; the pot pays rent, cash and bills
+        for hh in self.households:
+            pot, rest = hh[0], hh[1:]
+            a, t = self.events(rest, 2.0)
+            self._transfer(a, np.full(len(a), self.ids[pot], dtype=object), t, rng.uniform(3_000, 20_000, len(a)))
+            a, t = self.monthly(np.array([pot]), 3, 6, 9, 20)
+            rent = self.ext_people[rng.integers(0, len(self.ext_people))]
+            self._transfer(a, np.full(len(a), rent, dtype=object), t, rng.uniform(8_000, 25_000, len(a)))
+            a, t = self.events(np.array([pot]), 3.0)
+            self._cash(a, t, rng.uniform(2_000, 15_000, len(a)))
+
+        # device sharing: the people on one phone pay each other now and then
+        for g in self.device_groups:
+            a, t = self.events(g, 1.5)
+            dst = self.ids[g[rng.integers(0, len(g), len(a))]]
+            keep = dst != self.ids[a]
+            self._transfer(a[keep], dst[keep], t[keep], rng.lognormal(np.log(2_500), 0.8, keep.sum()))
+
+        # aggregators: many small customer payments in, next-day settlements to client merchants
+        for agg, clients in zip(self.aggregators, self.agg_clients):
+            a, t = self.events(np.array([agg]), float(rng.integers(80, 180)))
+            n = len(a)
+            amt = np.round(rng.lognormal(np.log(900), 0.8, n), 0)
+            internal = rng.random(n) < 0.6
+            src = np.where(internal, self.ids[honest[rng.integers(0, len(honest), n)]],
+                           self.ext_people[rng.integers(0, len(self.ext_people), n)])
+            tx.emit(src, self.ids[a], t, amt, np.where(rng.random(n) < 0.7, "UPI", "QR").astype(object),
+                    np.where(internal, "merchant_qr", None), np.where(internal, self.ids[a], None))
+            merch = clients[rng.integers(0, len(clients), n)]
+            day = t // DAY
+            g = pd.DataFrame({"m": merch, "day": day, "amt": amt}).groupby(["m", "day"], sort=True).amt.sum().reset_index()
+            st = g.day.to_numpy() * DAY + DAY + rng.integers(10 * HOUR, 15 * HOUR, len(g))
+            ok = st < self.T
+            dst = self.ids[g.m.to_numpy()[ok]]
+            tx.emit(np.full(ok.sum(), self.ids[agg], dtype=object), dst, st[ok],
+                    np.round(g.amt.to_numpy()[ok] * 0.985, 2),
+                    np.where(g.amt.to_numpy()[ok] > 100_000, "NEFT", "IMPS").astype(object), "bank_transfer", dst)
+
+        # slow savers: a lump or two in each month, out over the following weeks in cash, wallet,
+        # transfers and (for some) crypto
+        for sv, sources in zip(self.savers, self.saver_sources):
+            a, t = self.events(np.array([sv]), 1.0 + min(len(sources), 4) * 0.4)
+            if len(a) == 0:
+                continue
+            lump = np.round(rng.lognormal(np.log(45_000), 0.7, len(a)), -2)
+            tx.emit(sources[rng.integers(0, len(sources), len(a))], self.ids[a], t, lump, _upi_or_imps(lump, rng))
+            for tt, L in zip(t, lump):
+                n_out = int(rng.integers(3, 8))
+                when = tt + np.sort(rng.integers(2 * DAY, 40 * DAY, n_out))
+                share = rng.dirichlet(np.ones(n_out)) * L * rng.uniform(0.85, 1.0)
+                kinds = rng.choice(["cash", "wallet", "transfer", "crypto"], n_out, p=[0.4, 0.2, 0.25, 0.15])
+                if not self.crypto_user[sv]:
+                    kinds[kinds == "crypto"] = "transfer"
+                for kd, w_, amt in zip(kinds, when, share):
+                    if w_ >= self.T:
+                        continue
+                    if kd == "cash":
+                        self._cash(np.array([sv]), np.array([w_]), np.array([amt]))
+                    elif kd == "wallet":
+                        tx.emit(self.ids[[sv]], self.wallet_id[sv].split("-")[0], np.array([w_]), np.array([round(amt, 0)]),
+                                "WALLET", "wallet", self.wallet_id[sv])
+                    elif kd == "crypto":
+                        tx.emit(self.ids[[sv]], self.crypto_ref[sv].split("-")[0], np.array([w_]),
+                                np.array([round(amt, 0)]), "CRYPTO", "crypto", self.crypto_ref[sv])
+                    else:
+                        d = np.array([sources[rng.integers(0, len(sources))] if rng.random() < 0.5
+                                      else self.ext_people[rng.integers(0, len(self.ext_people))]], dtype=object)
+                        self._transfer(np.array([sv]), d, np.array([w_]), np.array([amt]))
+
+        # small businesses: client receipts in; suppliers weekly, wages monthly, petty cash out
+        for b in self.small_biz:
+            a, t = self.events(np.array([b]), float(rng.integers(15, 40)))
+            n = len(a)
+            if n == 0:
+                continue
+            amt = np.round(rng.lognormal(np.log(4_000), 1.0, n), 0)
+            internal = rng.random(n) < 0.5
+            src = np.where(internal, self.ids[honest[rng.integers(0, len(honest), n)]],
+                           self.ext_clients[rng.integers(0, len(self.ext_clients), n)])
+            tx.emit(src, self.ids[a], t, amt, _upi_or_imps(amt, rng),
+                    np.where(internal, "bank_transfer", None), np.where(internal, self.ids[a], None))
+            sup = np.concatenate([rng.choice(self.ext_suppliers, int(rng.integers(2, 5))),
+                                  self.ids[rng.choice(np.concatenate([self.merchants, self.small_biz]), int(rng.integers(1, 3)))]])
+            week = t // (7 * DAY)
+            g = pd.DataFrame({"w": week, "amt": amt}).groupby("w").amt.sum()
+            for wk, tot in g.items():
+                for _ in range(int(rng.integers(1, 3))):
+                    ts_ = int(wk * 7 * DAY + 7 * DAY + rng.integers(9 * HOUR, 18 * HOUR))
+                    if ts_ < self.T:
+                        d = np.array([sup[rng.integers(0, len(sup))]], dtype=object)
+                        self._transfer(np.array([b]), d, np.array([ts_]), np.array([tot * rng.uniform(0.25, 0.4)]))
+            workers = honest[rng.integers(0, len(honest), int(rng.integers(2, 6)))]
+            per = amt.sum() / self.months * 0.2 / len(workers)
+            for wkr in workers:
+                a2, t2 = self.monthly(np.array([b]), 1, 7, 10, 19)
+                self._transfer(a2, np.full(len(a2), self.ids[wkr], dtype=object), t2, np.full(len(a2), per))
+            a3, t3 = self.events(np.array([b]), 2.0)
+            self._cash(a3, t3, amt.sum() / self.months * 0.04 * rng.lognormal(0, 0.3, len(a3)))
+
+        # merchant cliques: wholesalers in a dense circle paying each other
+        for cl in self.cliques:
+            a, t = self.events(cl, 5.0)
+            dst = cl[rng.integers(0, len(cl), len(a))]
+            keep = dst != a
+            amt = np.round(rng.lognormal(np.log(15_000), 0.8, keep.sum()), 0)
+            d = self.ids[dst[keep]]
+            tx.emit(self.ids[a[keep]], d, t[keep], amt, np.where(amt > 50_000, "NEFT", "IMPS").astype(object),
+                    "bank_transfer", d)
+
+
 EVASIONS_ORDER = ("split_shared", "split_clean", "two_banks", "multi_exit", "slow")
 RARE_EMAIL_PATTERNS = ("first####@protonmail", "rand######@tempmail", "name.####@yandex", "xx#####@mailfence")
 
