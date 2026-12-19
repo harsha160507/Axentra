@@ -212,22 +212,27 @@ def _opening_cohort(accounts: pd.DataFrame, cands: set, scope: set) -> pd.DataFr
     return _evidence_rows(_keyed_pairs(ev, cands, scope, COHORT_WINDOW_DAYS * DAY_S), "opening_cohort")
 
 
-def hourly_activity(transactions, accounts: list):
-    """Sparse (len(accounts) x hours) count of transactions per hour (as payer or payee) and the
-    first hour (hours since the epoch)."""
+SYNC_ACTIVITY = None   # hourly activity = transaction count; amount-weighted lets one big hour dominate (933 pairs >= 0.8, 42 in one ring)
+
+
+def hourly_activity(transactions, accounts: list, weight: str | None = SYNC_ACTIVITY):
+    """Sparse (len(accounts) x hours) activity per hour (as payer or payee) and the first hour
+    (hours since the epoch). `weight` = a transactions column to sum (None = count)."""
     from scipy import sparse
     idx = pd.Series(np.arange(len(accounts)), index=pd.Index(accounts))
     hours = _seconds(transactions.ts) // HOUR_S
     h0 = int(hours.min()) if len(hours) else 0
-    rows, cols = [], []
+    w = transactions[weight].to_numpy(dtype=np.float64) if weight else np.ones(len(transactions))
+    rows, cols, vals = [], [], []
     for col in ("src_account", "dst_account"):
         r = transactions[col].map(idx).to_numpy()
         ok = ~pd.isna(r)
         rows.append(r[ok].astype(np.int64))
         cols.append(hours[ok] - h0)
-    rows, cols = np.concatenate(rows), np.concatenate(cols)
+        vals.append(w[ok])
+    rows, cols, vals = np.concatenate(rows), np.concatenate(cols), np.concatenate(vals)
     n_h = int(cols.max()) + 1 if len(cols) else 1
-    m = sparse.csr_matrix((np.ones(len(rows), dtype=np.float64), (rows, cols)), shape=(len(accounts), n_h))
+    m = sparse.csr_matrix((vals, (rows, cols)), shape=(len(accounts), n_h))
     m.sum_duplicates()
     return m, h0
 
@@ -344,7 +349,9 @@ def combine_links(links):
 # --------------------------------------------------------------------------------------------
 # pipeline step
 
-TEST_START = pd.Timestamp("2026-05-01")   # first day of month 5 (eval.split TEST_MONTHS)
+from eval.split import TEST_MONTHS, month_start  # noqa: E402
+
+TEST_START = pd.Timestamp(month_start(TEST_MONTHS[0]))   # first test day (1 May)
 
 
 def test_month_account_scores(scores) -> pd.DataFrame:
