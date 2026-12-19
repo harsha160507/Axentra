@@ -1,0 +1,46 @@
+# Synthetic world config (DETAILS.md B1). Every run is reproducible from `seed`.
+# `full` is the real dataset (make data). `small` is the fast world the unit tests build.
+
+seed: 20261219
+months: 6
+start_date: "2026-01-01"      # month 1 starts here (synthetic calendar)
+
+split:
+  train_months: [1, 2, 3, 4]  # train / tune: nothing is tuned on months 5-6
+  test_months: [5, 6]
+  baseline_months: [1, 2]     # each account's own-history baseline (B1.5)
+
+held_out:
+  archetypes: [trading_wash]  # months 5-6 only, never in training
+  evasions: [split_clean]
+  from_month: 5
+
+evasions:
+  min_ring_size:              # split and two-bank need >= 4 accounts (fix to v5)
+    split_shared: 4
+    split_clean: 4
+    two_banks: 4
+  slow_levels: [days, weeks, months]
+
+scales:
+  full:
+    banks: {A: 24000, B: 16000}
+    txns_per_account_month: 10    # about 2.4M transactions over 6 months
+    rings:
+      small:  {count: 130, size: [3, 5]}
+      medium: {count: 130, size: [6, 20]}
+      large:  {count: 4,   size: [50, 100]}
+    merchants: {legit: 1200, colluding: 40}
+    exits: {atm_locations: 300, crypto_exchanges: 6, wallets: 4}
+    lookalikes: {min_accounts: 300, min_entities: 30}
+
+  small:                          # unit tests only; same shape, about 1/16 scale
+    banks: {A: 1500, B: 1000}
+    txns_per_account_month: 10
+    rings:
+      small:  {count: 12, size: [3, 5]}
+      medium: {count: 12, size: [6, 20]}
+      large:  {count: 1,  size: [50, 60]}
+    merchants: {legit: 80, colluding: 4}
+    exits: {atm_locations: 30, crypto_exchanges: 3, wallets: 2}
+    lookalikes: {min_accounts: 20, min_entities: 3}
