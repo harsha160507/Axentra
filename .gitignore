@@ -5,6 +5,7 @@ __pycache__/
 
 # generated (regenerate with `python tasks.py all`; the small world goes to data/sample/), never committed
 /data/*.parquet
+/data/model_lgbm.txt
 /data/sample/*.parquet
 /results/p1_data_summary_small.md
 /results/*.parquet
