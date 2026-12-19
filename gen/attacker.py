@@ -127,6 +127,14 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
     branch = acc.branch_id.to_numpy(dtype=object).copy()
     agent = acc.onboarding_agent_id.to_numpy(dtype=object).copy()
     email = acc.email_pattern.to_numpy(dtype=object).copy()
+    # the branches each bank really has (the generator's numbering), so a redrawn branch is a real one
+    branch_nos = {bk: np.array(sorted({int(x.split("-BR")[1]) for x in branch if x.startswith(f"{bk}-")}), dtype=np.int64)
+                  for bk in ("A", "B")}
+
+    def new_branch(bk: str, agent_no: int | None = None) -> tuple[str, str]:
+        br = int(branch_nos[bk][int(rng.integers(0, len(branch_nos[bk])))])
+        a = int(rng.integers(0, 3)) if agent_no is None else agent_no
+        return f"{bk}-BR{br:03d}", f"{bk}-AG{br:03d}{a}"
     changed_dev: list[int] = []
 
     v = victims.copy()
@@ -146,12 +154,21 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
         m = members_of[r.ring_id]
         first_s = int((r.first_inflow_ts - start).total_seconds())
         # where members bank
+        was = bank[m].copy()
         if "two_banks" in evs:
             a = "A" if rng.random() < 0.5 else "B"
             b = "B" if a == "A" else "A"
             bank[m] = [a if j % 2 == 0 else b for j in range(len(m))]
         else:
             bank[m] = bank[m[0]]
+        # a member that moved bank opens at a branch of its new bank; members that shared a branch
+        # and agent (an opening cohort) move together, so cohorts stay cohorts
+        moved_to: dict = {}
+        for j in m[bank[m] != was]:
+            key = (bank[j], branch[j], agent[j])
+            if key not in moved_to:
+                moved_to[key] = new_branch(bank[j])
+            branch[j], agent[j] = moved_to[key]
         nets = G.ring_networks(m, evs)
         if "split_clean" in evs:                       # no trace shared across pairs
             for j in m:
@@ -162,9 +179,7 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
                 anchor = min(first_s, int(first_seen.get(ids[j], first_s)))
                 days = int(rng.integers(30, 5 * 365))
                 open_date[j] = day_floor(anchor - days * G.DAY)
-                br = int(rng.integers(0, 40))
-                branch[j] = f"{bank[j]}-BR{br:03d}"
-                agent[j] = f"{bank[j]}-AG{br:03d}{rng.integers(0, 3)}"
+                branch[j], agent[j] = new_branch(bank[j])
             G.separate_pairs(nets, devices, ips, email, ip_pool, rng)
             changed_dev.extend(m.tolist())
         if "devices" in traces:
@@ -179,9 +194,7 @@ def apply_scenario(tables: dict, scenario: str, seed: int) -> dict:
             when = first_s - int(rng.integers(21, 70)) * G.DAY
             for bk in ("A", "B"):
                 sel = m[bank[m] == bk]
-                br = int(rng.integers(0, 40))
-                branch[sel] = f"{bk}-BR{br:03d}"
-                agent[sel] = f"{bk}-AG{br:03d}0"
+                branch[sel], agent[sel] = new_branch(bk, agent_no=0)
                 for j in sel:
                     open_date[j] = day_floor(when + int(rng.integers(0, 14 * G.DAY)))
         spec = {"index": i, "archetype": r.archetype, "evasions": evs, "slow_level": level, "shared_traces": traces}
