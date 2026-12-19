@@ -26,12 +26,16 @@ MAX_MONTHLY_CV = 0.5                   # ... and monthly payment counts with CV 
 FLAGGED_INFLOW_SHARE = 0.05            # "receives from flagged accounts" = >= 5% of its inflow amount
                                        # (a shop with ~200 customers almost always has one flagged payer:
                                        # "any payment" left 7 of 1,200 merchants eligible, all withdrawn)
+BASE_DAYS = 90                         # withdrawal share counts the 90 days of inflow before issue too
 ACTION_BANDS = ("freeze", "escalate")
 PASSPORT_COLUMNS = ("merchant_id", "bank", "token", "claim", "issued")
 
 
 def _inflows(transactions, merchant_ids, start=None, end=None) -> pd.DataFrame:
-    t = transactions[["ts", "src_account", "dst_account", "amount"]]
+    t = transactions
+    if "exit_type" in t.columns:                       # retail payments only (QR / card), the passport's claim
+        t = t[t.exit_type == "merchant_qr"]
+    t = t[["ts", "src_account", "dst_account", "amount"]]
     t = t[t.dst_account.isin(merchant_ids)]
     if start is not None:
         t = t[t.ts >= pd.Timestamp(start)]
@@ -83,8 +87,10 @@ def eligible_merchants(accounts, transactions, scores, as_of):
     cv = np.divide(counts.std(axis=1), mean, out=np.full(len(mean), np.inf), where=mean > 0)
     steady = (counts >= MIN_MONTHLY_INFLOWS).all(axis=1) & (cv <= MAX_MONTHLY_CV)
 
-    rs = repeat_share(_inflows(transactions, ids, None, as_of)).reindex(m.account_id).fillna(0.0).to_numpy()
-    p50 = float(np.quantile(rs, REPEAT_SHARE_ISSUE_PCT)) if len(rs) else 0.0
+    rs_s = repeat_share(_inflows(transactions, ids, None, as_of))
+    rs = rs_s.reindex(m.account_id).fillna(0.0).to_numpy()
+    # p50 over merchants that had retail payments (zero-inflow merchants would drag it down)
+    p50 = float(np.quantile(rs_s.to_numpy(), REPEAT_SHARE_ISSUE_PCT)) if len(rs_s) else 0.0
     repeat_ok = rs >= p50
 
     flagged = first_flagged(scores[scores.scoring_date < as_of])
@@ -148,7 +154,8 @@ def withdrawals(passports, transactions, scores, as_of):
     """Passports to withdraw at `as_of` (inflow from freeze/escalate accounts, or repeat share < p25).
 
     Rescoring after a withdrawal applies from that date forward; earlier scores are not rewritten.
-    Returns the withdrawn passports with `withdrawn_at` (the first flagged inflow, else `as_of`) and
+    Returns the withdrawn passports with `withdrawn_at` (the flagged payment that brings flagged
+    payers to >= 5% of the merchant's retail inflow since issue, else `as_of`) and
     `withdraw_reason`."""
     cols = list(PASSPORT_COLUMNS) + ["withdrawn_at", "withdraw_reason"]
     if passports is None or len(passports) == 0:
@@ -161,14 +168,21 @@ def withdrawals(passports, transactions, scores, as_of):
     flagged = first_flagged(scores[scores.scoring_date < as_of])
     when = inf.src_account.map(flagged)
     mask = when.notna() & (inf.ts >= when)
-    share = _flagged_share(inf, mask)
-    over = set(share[share >= FLAGGED_INFLOW_SHARE].index)
-    first_hit = inf[mask & inf.dst_account.isin(over)].groupby("dst_account").ts.min()
+    c = inf.assign(bad=np.where(mask, inf.amount, 0.0)).sort_values(["dst_account", "ts"], kind="stable")
+    g = c.groupby("dst_account")
+    # denominator starts from the merchant's retail inflow in the BASE_DAYS before issue, so one
+    # flagged payment the day after issue is not "100% of inflow"
+    pre = _inflows(transactions, ids, None, None)
+    pre = pre[(pre.ts < pre.dst_account.map(issued)) & (pre.ts >= pre.dst_account.map(issued) - pd.Timedelta(days=BASE_DAYS))]
+    base = pre.groupby("dst_account").amount.sum()
+    c["cum_share"] = g.bad.cumsum() / (g.amount.cumsum() + c.dst_account.map(base).fillna(0.0))
+    first_hit = c[(c.bad > 0) & (c.cum_share >= FLAGGED_INFLOW_SHARE)].groupby("dst_account").ts.min()
 
     # p25 over every merchant account (QR/card payees inside the banks) in the same window
     start = pd.Timestamp(passports.issued.min())
-    shop = transactions[(transactions.exit_type == "merchant_qr") & (transactions.dst_bank != "external")
-                        & (transactions.ts >= start) & (transactions.ts < as_of)]
+    shop = transactions[(transactions.dst_bank != "external") & (transactions.ts >= start) & (transactions.ts < as_of)]
+    if "exit_type" in shop.columns:
+        shop = shop[shop.exit_type == "merchant_qr"]
     pool = repeat_share(shop[["ts", "src_account", "dst_account", "amount"]])
     p25 = float(np.quantile(pool.to_numpy(), REPEAT_SHARE_WITHDRAW_PCT)) if len(pool) else 0.0
     rs = repeat_share(inf).reindex(sorted(ids)).fillna(0.0)
