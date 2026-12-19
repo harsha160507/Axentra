@@ -15,6 +15,10 @@ held_out:
   evasions: [split_clean]
   from_month: 5
 
+# Ring members are rented (an ordinary customer's existing account: honest open date 1-5 y,
+# no opening cohort, no throwaway email) or fresh (opened for the ring). DETAILS line 13, B1.3.
+rented_share: 0.5
+
 evasions:
   min_ring_size:              # split and two-bank need >= 4 accounts (fix to v5)
     split_shared: 4

@@ -23,6 +23,7 @@ ACCOUNT_COLUMNS = (
     "income_band", "kyc_verified", "device_ids", "ip_prefixes", "phone_hash", "email_pattern",
     "pre_period_in", "pre_period_out",           # synthetic 6-month pre-period averages (B1.5)
     "is_mule", "ring_id", "archetype",           # ground truth, never features
+    "mule_kind",                                 # ground truth: "rented" / "fresh" for mules, else None
 )
 TRANSACTION_COLUMNS = (
     "txn_id", "ts", "src_account", "dst_account", "src_bank", "dst_bank", "amount",
@@ -34,7 +35,9 @@ RING_COLUMNS = (
 VICTIM_COLUMNS = (
     "victim_id", "ring_id", "first_payment_ts", "last_payment_ts", "n_payments", "total_amount",
 )
-GROUND_TRUTH_COLUMNS = ("is_mule", "ring_id", "archetype")
+GROUND_TRUTH_COLUMNS = ("is_mule", "ring_id", "archetype", "mule_kind")
+MULE_KINDS = ("rented", "fresh")
+RENTED_MIN_AGE_DAYS = 365          # a rented account is an ordinary customer's, open 1-5 years
 
 BANKS = ("A", "B")
 ACCOUNT_TYPES = ("individual", "business", "merchant")
@@ -391,6 +394,7 @@ class _World:
         self.arch = np.full(N, "regular", dtype=object)
         self.atype = np.full(N, "individual", dtype=object)
         self.ring_of = np.full(N, -1, dtype=np.int64)
+        self.kind = np.full(N, None, dtype=object)        # mules: "rented" or "fresh" (ground truth)
         self.group = np.full(N, -1, dtype=np.int64)       # lookalike entity index within its archetype
         # free pools per bank (shuffled); roles are taken from the end
         self.pool = {b: list(rng.permutation(np.flatnonzero(bank == b))) for b in BANKS}
@@ -641,8 +645,18 @@ class _World:
             self.atype[members] = "individual"
             if s["archetype"] == "trading_wash":
                 self.atype[members[: max(1, k // 5)]] = "business"
-            self.income[members] = rng.choice([1, 2, 3, 4, 5], size=k, p=mule_income)
-            self.kyc[members] = rng.random(k) < 0.95
+            # rented: an ordinary customer's existing account (honest open date, income, KYC);
+            # fresh: opened for the ring (cohorts, young, shared phones)
+            rented = rng.random(k) < float(self.cfg.get("rented_share", 0.5))
+            if "split_shared" in evs:                  # every pair keeps a fresh member for the shared traces
+                for j in range(0, k, 2):
+                    if rented[j:j + 2].all():
+                        rented[j] = False
+            self.kind[members] = np.where(rented, "rented", "fresh")
+            fresh = members[~rented]
+            self.income[fresh] = rng.choice([1, 2, 3, 4, 5], size=len(fresh), p=mule_income)
+            self.kyc[fresh] = rng.random(len(fresh)) < 0.95
+            self.open_s[members[rented]] = -rng.integers(RENTED_MIN_AGE_DAYS * DAY, 5 * 365 * DAY, size=int(rented.sum()))
             self._mule_traits(s)
             self.open_before(members, s["first_inflow_s"])
 
@@ -679,28 +693,29 @@ class _World:
         split_shared keeps the traces named in `shared_traces` across its pairs; split_clean keeps
         none across pairs (each pair has only its own)."""
         rng, m, evs = self.rng, s["members"], s["evasions"]
+        fresh = self.kind[m] == "fresh"                    # rented members: no cohort, no rare email
         split = bool(set(evs) & {"split_shared", "split_clean"})
         traces = set(s["shared_traces"]) if "split_shared" in evs else set()
         if not split:
             if rng.random() < 0.7:
-                self._cohort(m[rng.random(len(m)) < 0.75], s["first_inflow_s"])
+                self._cohort(m[fresh & (rng.random(len(m)) < 0.75)], s["first_inflow_s"])
             n_op = max(1, len(m) // 6)
             ops = [(f"D{d}", self.ip_pool[rng.integers(0, len(self.ip_pool))]) for d in _hex(rng, n_op)]
-            for i in m:
-                if rng.random() < 0.6:
+            for i, fr in zip(m, fresh):
+                if rng.random() < (0.6 if fr else 0.2):    # a rented account is on the operator phone less often
                     d, ip = ops[int(rng.integers(0, n_op))]
                     self._share_device(np.array([i]), d, ip)
             if rng.random() < 0.5:
-                self.email[m[rng.random(len(m)) < 0.5]] = str(rng.choice(RARE_EMAIL_PATTERNS))
+                self.email[m[fresh & (rng.random(len(m)) < 0.5)]] = str(rng.choice(RARE_EMAIL_PATTERNS))
             return
         nets = self.networks(s)
         if "onboarding" in traces:
-            self._cohort(m, s["first_inflow_s"])
+            self._cohort(m[fresh], s["first_inflow_s"])
         if "devices" in traces:
             d = f"D{_hex(rng, 1)[0]}"
             ip = self.ip_pool[rng.integers(0, len(self.ip_pool))]
-            for net in nets:
-                self._share_device(net[:1], d, ip)        # one member of every pair on the operator phone
+            for net in nets:                               # one (fresh) member of every pair on the operator phone
+                self._share_device(np.array([operator_member(net, self.kind)]), d, ip)
         for net in nets:                                   # each pair always shares its own phone
             if len(net) == 2 and rng.random() < 0.7:
                 self._share_device(net)
@@ -1126,6 +1141,7 @@ class _World:
         acc["is_mule"] = self.ring_of >= 0
         acc["ring_id"] = pd.Series([self.rings[r]["ring_id"] if r >= 0 else None for r in self.ring_of], dtype=object)
         acc["archetype"] = self.arch
+        acc["mule_kind"] = pd.Series(self.kind, dtype=object)
 
         ring_txns = tx[tx.ring >= 0].groupby("ring").txn_id.apply(list)
         rings = pd.DataFrame([{
@@ -1249,6 +1265,15 @@ def separate_pairs(nets, devices: list, ips: list, email: np.ndarray, ip_pool, r
 
 _DELAY_RANGES = {"days": (1 * DAY, 7 * DAY), "weeks": (7 * DAY, 28 * DAY), "months": (28 * DAY, 75 * DAY)}
 EXIT_KINDS = ("bank_transfer", "cash", "crypto", "merchant_qr", "wallet")
+
+
+def operator_member(net, kind) -> int:
+    """The pair member that carries a split_shared ring's operator phone: its first fresh member
+    (the generator makes sure every split_shared pair has one), else its first member."""
+    for j in net:
+        if kind[j] == "fresh":
+            return int(j)
+    return int(net[0])
 
 
 def ring_networks(members, evasions) -> list:
