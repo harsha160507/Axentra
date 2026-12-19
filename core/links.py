@@ -135,7 +135,9 @@ def _keyed_pairs(ev: pd.DataFrame, left_ids: set, right_ids: set, window_s: int 
 
 
 def _evidence_rows(pairs: pd.DataFrame, link_type: str, refs: bool = True) -> pd.DataFrame:
-    """One row per (a, b): evidence = [key, ref_a, ref_b, key2, ref_a2, ...], closest pairs first."""
+    """One row per (a, b): evidence = [key, ref_a, ref_b, key2, ref_a2, ...], closest pairs first.
+
+    No dedupe across keys: each key keeps its own refs, so the list always reads in triples."""
     if pairs.empty:
         return pd.DataFrame(columns=list(LINK_EDGE_COLUMNS))
     pairs = pairs.sort_values(["a", "b", "dt", "key"], kind="stable")
@@ -143,7 +145,7 @@ def _evidence_rows(pairs: pd.DataFrame, link_type: str, refs: bool = True) -> pd
     cols = ["key", "ref_a", "ref_b"] if refs else ["key"]
     items = pairs[cols].astype(str).to_numpy().tolist()
     ev = pairs.assign(items=items).groupby(["a", "b"], sort=False)["items"].agg(
-        lambda s: list(dict.fromkeys(x for row in s for x in row if x)))
+        lambda s: [x for row in s for x in row if x])
     ev = ev.reset_index().rename(columns={"items": "evidence"})
     ev["type"] = link_type
     ev["weight"] = LINK_WEIGHTS[link_type]
@@ -202,14 +204,22 @@ def _shared_fingerprint(accounts: pd.DataFrame, cands: set, scope: set) -> pd.Da
 
 
 def _opening_cohort(accounts: pd.DataFrame, cands: set, scope: set) -> pd.DataFrame:
-    """Opened within 14 days at the same branch or through the same agent."""
+    """Opened within 14 days at the same branch or through the same agent.
+
+    Evidence reads for a judge: the shared keys labelled (`agent=...`, `branch=...`), then
+    `opened=<a's open date>/<b's open date>` once (both keys share the accounts' dates)."""
     t = _seconds(accounts.open_date)
     day = pd.to_datetime(accounts.open_date).dt.strftime("%Y-%m-%d").to_numpy()
     ids = accounts.account_id.to_numpy()
-    ev = pd.concat([pd.DataFrame({"key": accounts.branch_id.to_numpy(), "acct": ids, "t": t, "ref": day}),
-                    pd.DataFrame({"key": accounts.onboarding_agent_id.to_numpy(), "acct": ids, "t": t, "ref": day})],
+    ev = pd.concat([pd.DataFrame({"key": "branch=" + accounts.branch_id.astype(str).to_numpy(), "acct": ids, "t": t, "ref": ""}),
+                    pd.DataFrame({"key": "agent=" + accounts.onboarding_agent_id.astype(str).to_numpy(), "acct": ids,
+                                  "t": t, "ref": ""})],
                    ignore_index=True)
-    return _evidence_rows(_keyed_pairs(ev, cands, scope, COHORT_WINDOW_DAYS * DAY_S), "opening_cohort")
+    rows = _evidence_rows(_keyed_pairs(ev, cands, scope, COHORT_WINDOW_DAYS * DAY_S), "opening_cohort", refs=False)
+    if len(rows):
+        opened = dict(zip(ids, day))
+        rows["evidence"] = [e + [f"opened={opened[a]}/{opened[b]}"] for a, b, e in zip(rows.a, rows.b, rows.evidence)]
+    return rows
 
 
 SYNC_ACTIVITY = None   # hourly activity = transaction count; amount-weighted lets one big hour dominate (933 pairs >= 0.8, 42 in one ring)

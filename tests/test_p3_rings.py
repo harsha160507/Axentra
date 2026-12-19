@@ -350,3 +350,15 @@ def test_spine_demo_names_each_network_size():
     """R172 was cut into six pairs and one lone account: the text must not call them all pairs."""
     assert RG._networks_phrase([("a", "b")] * 6 + [("c",)]) == "6 networks of two accounts and 1 network of one account"
     assert RG._networks_phrase([("a", "b")] * 4) == "4 networks of two accounts"
+
+
+def test_opening_cohort_evidence_is_labelled_and_keeps_both_dates():
+    """Same-day openings at one branch through one agent: each key labelled, both dates kept."""
+    acc = _acc(["a1", "a2"], branch=["BR1", "BR1"], open=[pd.Timestamp("2026-01-11")] * 2)
+    acc["onboarding_agent_id"] = "AG7"
+    lk = _links_for(acc, _tx([("2026-05-01", "V9", "a1", None, None)]))
+    ev = lk.loc[lk.type == "opening_cohort", "evidence"].iloc[0]
+    assert ev == ["agent=AG7", "branch=BR1", "opened=2026-01-11/2026-01-11"]
+    acc2 = _acc(["a1", "a2"], branch=["BR1", "BR1"], open=[pd.Timestamp("2026-01-14"), pd.Timestamp("2026-01-08")])
+    ev2 = _links_for(acc2, _tx([("2026-05-01", "V9", "a1", None, None)])).evidence.iloc[0]
+    assert ev2 == ["branch=BR1", "opened=2026-01-14/2026-01-08"], "dates in a, b order; agent not shared"
