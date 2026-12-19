@@ -173,3 +173,109 @@ def _upi_or_imps(amount: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     ch[amount > 100_000] = "IMPS"
     ch[amount > 500_000] = "NEFT"
     return ch
+
+
+class _World:
+    """Mutable world under construction. Account attributes live in parallel numpy arrays."""
+
+    def __init__(self, cfg: dict) -> None:
+        self.cfg = cfg
+        self.seed = int(cfg["seed"])
+        self.rng = np.random.default_rng(self.seed)
+        self.start = pd.Timestamp(cfg["start_date"])
+        self.months = int(cfg["months"])
+        self.mb = _month_bounds(self.start, self.months)
+        self.T = int(self.mb[-1])
+        self.n_bank = {b: int(cfg["banks"][b]) for b in BANKS}
+        self.N = sum(self.n_bank.values())
+        self.f = self.N / FULL_ACCOUNTS
+        self.tx = _Tx()
+        self._roster()
+        self._exits()
+
+    # ---- accounts -------------------------------------------------------------------------
+
+    def _roster(self) -> None:
+        rng, N = self.rng, self.N
+        self.ids = np.array([f"AC{i:06d}" for i in range(N)], dtype=object)
+        bank = np.array(["A"] * self.n_bank["A"] + ["B"] * self.n_bank["B"], dtype=object)
+        rng.shuffle(bank)
+        self.bank = bank
+        self.idx = {a: i for i, a in enumerate(self.ids)}
+        self.arch = np.full(N, "regular", dtype=object)
+        self.atype = np.full(N, "individual", dtype=object)
+        self.ring_of = np.full(N, -1, dtype=np.int64)
+        self.group = np.full(N, -1, dtype=np.int64)       # lookalike entity index within its archetype
+        # free pools per bank (shuffled); roles are taken from the end
+        self.pool = {b: list(rng.permutation(np.flatnonzero(bank == b))) for b in BANKS}
+
+        # onboarding: branches and agents per bank
+        self.branches = {b: max(4, int(round((60 if b == "A" else 40) * self.f))) for b in BANKS}
+        br = np.array([rng.integers(0, self.branches[b]) for b in bank])
+        self.branch = np.array([f"{b}-BR{x:03d}" for b, x in zip(bank, br)], dtype=object)
+        self.agent = np.array([f"{b}-AG{x:03d}{rng.integers(0, 3)}" for b, x in zip(bank, br)], dtype=object)
+        # open dates in seconds from month-1 start: most accounts predate month 1 by up to 5 years
+        five_y = 5 * 365 * DAY
+        self.open_s = -rng.integers(30 * DAY, five_y, size=N)
+        new = rng.random(N) < 0.04
+        self.open_s[new] = rng.integers(0, int(self.T * 0.8), size=new.sum())
+        self.income = rng.choice([1, 2, 3, 4, 5], size=N, p=[0.2, 0.3, 0.28, 0.15, 0.07])
+        self.kyc = rng.random(N) < 0.97
+
+        # fingerprints: own devices, ip prefixes from a shared ISP pool, phone, email pattern
+        dev = _hex(rng, N)
+        dev2 = _hex(rng, N)
+        has2 = rng.random(N) < 0.35
+        self.devices = [[f"D{d}"] + ([f"D{e}"] if h else []) for d, e, h in zip(dev, dev2, has2)]
+        n_ip = max(50, N // 4)
+        ip_pool = np.array([f"{a}.{b}.{c}" for a, b, c in zip(rng.choice([49, 103, 106, 117, 122, 157, 182, 223], n_ip),
+                                                               rng.integers(0, 256, n_ip), rng.integers(0, 256, n_ip))],
+                           dtype=object)
+        ip1 = rng.integers(0, n_ip, N)
+        ip2 = rng.integers(0, n_ip, N)
+        has_ip2 = rng.random(N) < 0.5
+        self.ip_pool = ip_pool
+        self.ips = [[ip_pool[a]] + ([ip_pool[b]] if h and b != a else []) for a, b, h in zip(ip1, ip2, has_ip2)]
+        self.phone = np.array([f"P{h}" for h in _hex(rng, N, 12)], dtype=object)
+        w = 1.0 / np.arange(1, len(EMAIL_PATTERNS) + 1)
+        self.email = rng.choice(np.array(EMAIL_PATTERNS, dtype=object), size=N, p=w / w.sum())
+        # personal payment habits
+        self.wallet_user = rng.random(N) < 0.35
+        self.crypto_user = rng.random(N) < 0.08
+
+    def take(self, n: int, bank: str | None = None) -> np.ndarray:
+        """Take `n` free accounts (one bank, or each drawn by bank share when `bank` is None)."""
+        out = []
+        for _ in range(n):
+            b = bank or ("A" if self.rng.random() < self.n_bank["A"] / self.N else "B")
+            if not self.pool[b]:
+                b = "B" if b == "A" else "A"
+            out.append(self.pool[b].pop())
+        return np.array(out, dtype=np.int64)
+
+    def open_before(self, idx: np.ndarray, latest_s: int) -> None:
+        """Make sure accounts `idx` were open at least a week before `latest_s`."""
+        late = self.open_s[idx] > latest_s - 7 * DAY
+        self.open_s[idx[late]] = latest_s - self.rng.integers(7 * DAY, 120 * DAY, size=late.sum())
+
+    # ---- exits and external parties ---------------------------------------------------------
+
+    def _exits(self) -> None:
+        rng, ex = self.rng, self.cfg["exits"]
+        self.atms = np.array([f"ATM{i:04d}" for i in range(ex["atm_locations"])], dtype=object)
+        self.exchanges = np.array([f"EX{i}" for i in range(ex["crypto_exchanges"])], dtype=object)
+        self.wallets = np.array([f"WAL{i}" for i in range(ex["wallets"])], dtype=object)
+        n_cm = int(self.cfg["merchants"]["colluding"])
+        self.colluding = np.array([f"CM{h}" for h in _hex(rng, n_cm, 8)], dtype=object)
+        # habits pointing at the real exit pools
+        self.wallet_id = np.array([f"{self.wallets[rng.integers(0, len(self.wallets))]}-{h}"
+                                   for h in _hex(rng, self.N, 8)], dtype=object)
+        self.crypto_ref = np.array([f"{self.exchanges[rng.integers(0, len(self.exchanges))]}-{h}"
+                                    for h in _hex(rng, self.N, 12)], dtype=object)
+        self.home_atm = rng.integers(0, len(self.atms), size=(self.N, 2))
+        self.billers = np.array([f"BILL{i:03d}" for i in range(60)], dtype=object)
+        self.ext_people = np.array([f"XP{h}" for h in _hex(rng, max(2000, self.N // 2), 9)], dtype=object)
+        self.ext_suppliers = np.array([f"SUP{h}" for h in _hex(rng, max(300, self.N // 40), 8)], dtype=object)
+        self.ext_clients = np.array([f"CLI{h}" for h in _hex(rng, max(300, self.N // 40), 8)], dtype=object)
+        self.ext_employers = np.array([f"EMP{h}" for h in _hex(rng, max(100, self.N // 100), 8)], dtype=object)
+
