@@ -97,6 +97,8 @@ def read_tables(in_dir: Path = DATA_DIR) -> dict:
 
 
 SUMMARY_PATH = ROOT / "results" / "p1_data_summary.md"
+SAMPLE_DIR = DATA_DIR / "sample"                    # `tasks.py data --small` never overwrites the full data
+SAMPLE_SUMMARY_PATH = ROOT / "results" / "p1_data_summary_small.md"
 
 
 def main(scale: str = "full") -> None:
@@ -105,13 +107,14 @@ def main(scale: str = "full") -> None:
     t0 = time.perf_counter()
     tables = generate(cfg)
     runtime = time.perf_counter() - t0
-    write_tables(tables)
+    out_dir, summary = (DATA_DIR, SUMMARY_PATH) if scale == "full" else (SAMPLE_DIR, SAMPLE_SUMMARY_PATH)
+    write_tables(tables, out_dir)
     print(f"[data] {scale}: {len(tables['accounts']):,} accounts, {len(tables['transactions']):,} transactions, "
-          f"{len(tables['rings'])} rings in {runtime:.0f}s")
+          f"{len(tables['rings'])} rings in {runtime:.0f}s -> {out_dir.relative_to(ROOT)}")
     text = data_summary(tables, cfg, runtime)
-    SUMMARY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SUMMARY_PATH.write_text(text, encoding="utf-8")
-    print(f"[data] wrote {SUMMARY_PATH.relative_to(ROOT)}")
+    summary.parent.mkdir(parents=True, exist_ok=True)
+    summary.write_text(text, encoding="utf-8")
+    print(f"[data] wrote {summary.relative_to(ROOT)}")
 
 
 def _md(df: pd.DataFrame) -> str:

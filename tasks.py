@@ -1,7 +1,7 @@
 """Task runner (works on Windows without make). The Makefile calls this.
 
     python tasks.py check            P0 environment report
-    python tasks.py data [--small]   P1 generate the world into data/
+    python tasks.py data [--small]   P1 generate the world into data/ (--small: data/sample/)
     python tasks.py features         P2 features + scores + reasons
     python tasks.py rings            P3 edges + rings + spine demo
     python tasks.py join             P4 tokens, join, disclosure curve, passport

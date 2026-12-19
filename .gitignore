@@ -5,6 +5,8 @@ __pycache__/
 
 # generated (regenerate with `python tasks.py all`); small committed sample lives in data/sample/
 /data/*.parquet
+/data/sample/*.parquet
+/results/p1_data_summary_small.md
 /results/*.parquet
 /results/reports/*_junit.xml
 
