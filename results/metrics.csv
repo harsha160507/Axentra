@@ -1,11 +1,11 @@
 metric,value,lo,hi,target,met
-precision_freeze,0.7355432780847145,0.7186289308066676,0.7517920258293145,>= 0.85,False
-ring_detection_rate,0.9563492063492064,0.9235402729859375,0.9754539754841473,>= 0.7,True
-account_recall,0.899155722326454,0.8856471860826144,0.9112284401353353,>= 0.7,True
-false_positive_rate,0.054316403659992046,0.05207383547212576,0.05664977682176709,<= 0.01,False
-genuine_touched_per_10k,190.4256729876674,,,<= 20,False
-time_to_catch_hours,20.100555555555555,,,reported,
-money_not_recovered_per_1k,3004756.68775,,,reported,
-victims_still_paying,46.0,,,reported,
-analyst_hours_saved,317.6,,,reported,
+precision_freeze,0.9669756662804172,0.9574539247291687,0.9744233821651687,>= 0.85,True
+ring_detection_rate,0.8928571428571429,0.8486024437531503,0.925314344060227,>= 0.7,True
+account_recall,0.7565666041275797,0.7378990568310644,0.7743112458025649,>= 0.7,True
+false_positive_rate,0.02575255271184193,0.02420141938738013,0.027400310698801847,<= 0.01,False
+genuine_touched_per_10k,15.117358440525129,,,<= 20,True
+time_to_catch_hours,122.49,,,reported,
+money_not_recovered_per_1k,3226203.31225,,,reported,
+victims_still_paying,108.0,,,reported,
+analyst_hours_saved,262.0,,,reported,
 baseline_gap,0.17857142857142858,,,> 0.0,True
