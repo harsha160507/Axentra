@@ -92,23 +92,28 @@ def plot(curve, out_png, alone: float | None = None, loose=None) -> None:
     ax.plot(curve.pct_customers_disclosed, 100 * curve.ring_detection_rate, marker="o", color="#2a6fdb",
             label="joined (share threshold per point)")
     for r in curve.itertuples(index=False):
-        ax.annotate(f"{r.threshold:g}", (r.pct_customers_disclosed, 100 * r.ring_detection_rate),
-                    textcoords="offset points", xytext=(4, -12), fontsize=8, color="#555")
+        fp = f" (+{r.false_positives_added})" if r.false_positives_added else ""
+        ax.annotate(f"{r.threshold:g}{fp}", (r.pct_customers_disclosed, 100 * r.ring_detection_rate),
+                    textcoords="offset points", xytext=(0, -13), ha="center", fontsize=7, color="#2a6fdb",
+                    annotation_clip=False)
     if loose is not None:
         ax.plot(loose.pct_customers_disclosed, 100 * loose.ring_detection_rate, marker="s", color="#c92a2a",
                 alpha=0.7, linestyle=":", label="loose evidence (labels: honest accounts frozen)")
         for r in loose.itertuples(index=False):
             ax.annotate(f"+{r.false_positives_added}", (r.pct_customers_disclosed, 100 * r.ring_detection_rate),
-                        textcoords="offset points", xytext=(-6, 6), fontsize=7, color="#c92a2a")
+                        textcoords="offset points", xytext=(0, 6), ha="center", fontsize=7, color="#c92a2a",
+                        annotation_clip=False)
     if alone is not None:
         ax.axhline(100 * alone, color="#999", linestyle="--", linewidth=1, label=f"each bank alone ({100 * alone:.1f}%)")
     ax.scatter([op.pct_customers_disclosed], [100 * op.ring_detection_rate], s=120, facecolors="none",
                edgecolors="#d9480f", linewidths=2, zorder=5, label="operating point")
     ax.set_xlabel("% of customers disclosed (band crosses the boundary)")
     ax.set_ylabel("ring detection rate (%)")
-    ax.set_title("Disclosure budget: rings caught vs customers shared")
+    ax.set_title("Disclosure budget: rings caught vs customers shared\n"
+                 "labels: share threshold (+honest accounts frozen by the join)", fontsize=10)
+    ax.margins(x=0.08, y=0.35)
     ax.grid(alpha=0.3)
-    ax.legend(loc="upper left", fontsize=8)
+    ax.legend(loc="center right", fontsize=8)
     fig.tight_layout()
     fig.savefig(out_png)
     plt.close(fig)
