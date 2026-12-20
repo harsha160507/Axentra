@@ -185,3 +185,15 @@ def test_scrub_catches_glued_and_lowercase_ids_but_not_hex_tokens():
     assert "123456" not in out and "000001" not in out
     tok = "3fac1234567b9e" + "0" * 18
     assert default_scrub(f"token {tok}") == f"token {tok}"
+
+
+def test_web_desk_is_served_and_root_redirects():
+    from fastapi.testclient import TestClient
+    from api.main import create_app
+    from api.store import Store
+    c = TestClient(create_app(Store.mock()))
+    page = c.get("/app/")
+    assert page.status_code == 200 and "Axentra" in page.text
+    assert c.get("/app/app.js").status_code == 200
+    r = c.get("/", follow_redirects=False)
+    assert r.status_code in (302, 307) and r.headers["location"] == "/app/"

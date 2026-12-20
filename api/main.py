@@ -15,7 +15,8 @@ from pydantic import BaseModel
 from api.cases import CaseBook, CaseError
 from api.store import NotFound, Store
 
-RESULT_TABLES = ("metrics", "attacker", "crossbank", "disclosure")
+RESULT_TABLES = ("metrics", "attacker", "crossbank", "disclosure", "disclosure_loose")
+WEB_DIR = Path(__file__).resolve().parents[1] / "ui_web"
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -138,6 +139,15 @@ def create_app(store=None) -> FastAPI:
     @app.get("/attacker/animation")
     def animation():
         return call(store.animation)
+
+    if WEB_DIR.is_dir():   # analyst desk (ui_web/): open http://localhost:8000/app/
+        from fastapi.responses import RedirectResponse
+        from fastapi.staticfiles import StaticFiles
+        app.mount("/app", StaticFiles(directory=str(WEB_DIR), html=True), name="app")
+
+        @app.get("/", include_in_schema=False)
+        def root():
+            return RedirectResponse("/app/")
 
     return app
 

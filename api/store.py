@@ -23,7 +23,8 @@ import pandas as pd
 
 ACTIONED = ("freeze", "escalate")
 TABLE_FILES = {"metrics": "metrics.csv", "attacker": "attacker_table.csv",
-               "crossbank": "crossbank_table.csv", "disclosure": "disclosure_curve.csv"}
+               "crossbank": "crossbank_table.csv", "disclosure": "disclosure_curve.csv",
+               "disclosure_loose": "disclosure_curve_loose.csv"}
 ANIMATION_FILE = "attacker_frames.json"
 NOT_A_REASON = "COUNTER_EVIDENCE_CHECKED"
 # any case, also glued to "_" or a letter/digit; not inside a hex token (no hex char right before or after)
