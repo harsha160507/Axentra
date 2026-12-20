@@ -281,11 +281,16 @@ with tab_cases:
                 if b2.button("Customer challenge", key=f"c{c['case_id']}"):
                     cb.challenge(c["case_id"], "customer: this is my restaurant"); st.rerun()
                 if b3.button("Reverse", key=f"r{c['case_id']}"):
-                    cb.reverse(c["case_id"], user, "restaurant lookalike"); st.rerun()
+                    cb.reverse(c["case_id"], user, "restaurant lookalike")
+                    st.session_state["ring_rescored"] = store().mark_reversed(c["token"])
+                    st.rerun()
                 if b4.button("Uphold", key=f"h{c['case_id']}"):
                     cb.uphold(c["case_id"], user); st.rerun()
             except CaseError as e:
                 st.error(f"409: {e}")
+    if st.session_state.get("ring_rescored"):
+        st.subheader("Last reversal: ring rescored without the account (model not re-run)")
+        st.json(st.session_state["ring_rescored"])
     st.subheader("Reversal notices sent to the other bank")
     st.dataframe(pd.DataFrame(cb.notices()), width="stretch")
     st.subheader("Dashboard")
