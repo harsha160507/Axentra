@@ -109,7 +109,7 @@ The hold workflow: the analyst who requests a hold cannot approve it, a customer
 
 ![System architecture](docs/img/architecture.png)
 
-The analyst UI shipped as a no-build web desk (`ui_web/`, plain HTML/CSS/JavaScript served by FastAPI at `/app/`) with a Streamlit fallback (`ui_fallback/`); the React UI shown in the diagram was cut.
+The analyst UI shipped as a no-build web desk (`ui_web/`, plain HTML/CSS/JavaScript served by FastAPI at `/app/`) with a Streamlit fallback (`ui_fallback/`); an earlier React UI was cut.
 
 ## How it works
 
