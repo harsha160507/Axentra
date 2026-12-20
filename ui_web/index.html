@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Axentra: mule ring desk</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 28 28" aria-hidden="true">
+      <circle cx="7" cy="9" r="3.2" fill="#13233A"/><circle cx="21" cy="7" r="3.2" fill="#13233A"/>
+      <circle cx="14" cy="21" r="3.2" fill="#C42F2A"/>
+      <path d="M7 9 L21 7 M21 7 L14 21 M14 21 L7 9" stroke="#1D5FE0" stroke-width="1.6" stroke-dasharray="2.5 2" fill="none"/>
+    </svg>
+    Axentra
+  </div>
+  <nav class="nav" aria-label="Sections">
+    <button data-page="alerts" aria-current="page">Mule alerts</button>
+    <button data-page="ring">Ring view</button>
+    <button data-page="attacker">Attacker test</button>
+    <button data-page="privacy">Privacy and results</button>
+    <button data-page="cases">Cases</button>
+  </nav>
+  <div class="who"><div class="av" id="who-av">A1</div><div><b id="who-name">Analyst 1</b><span id="who-bank">Bank A fraud desk</span></div></div>
+</header>
+
+<main>
+  <!-- ================= ALERTS ================= -->
+  <section class="page on" id="page-alerts">
+    <div class="crumbs"><a data-goto="alerts">Mule alerts</a><span>/</span><span id="h-crumb">loading</span></div>
+    <div class="hero">
+      <div>
+        <h1 id="h-title"><span class="skeleton"></span></h1>
+        <p id="h-text"></p>
+        <div class="pills" id="h-pills"></div>
+      </div>
+      <div class="reach">
+        <small>Still reachable in this ring</small>
+        <strong id="h-reach">-</strong>
+        <span id="h-reach-sub"></span>
+      </div>
+    </div>
+    <div class="ringbar">
+      <div class="seg" role="group" aria-label="Bank">
+        <button data-bank="A" aria-pressed="true">Bank A queue</button>
+        <button data-bank="B" aria-pressed="false">Bank B queue</button>
+      </div>
+      <span class="note" style="color:var(--muted);font-size:13px">Ranked by money still reachable in the account's ring. Tokens only: no account number leaves the bank.</span>
+    </div>
+    <div class="grid2 wide-right">
+      <div class="panel">
+        <header><h2>Alerts to work</h2><span class="note" id="q-count"></span></header>
+        <ul class="q" id="queue" role="listbox" aria-label="Alerts"></ul>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <header><h2>Why this account is flagged</h2><button class="btn primary" id="open-case">Request a hold</button></header>
+          <div class="body" id="evidence"><div class="empty">Pick an alert</div></div>
+        </div>
+        <div class="panel">
+          <header><h2>What we checked against it</h2><span class="note">An honest business would trip these</span></header>
+          <div class="body"><ul class="checks" id="counter"></ul></div>
+        </div>
+        <div class="panel">
+          <header><h2>Left out of the queue: an honest shop</h2><span class="note" id="look-score"></span></header>
+          <div class="body" id="lookalike"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= RING ================= -->
+  <section class="page" id="page-ring">
+    <div class="crumbs"><a data-goto="alerts">Mule alerts</a><span>/</span><span>Ring view</span></div>
+    <div class="hero">
+      <div>
+        <h1 id="r-title">One operator, split into pairs</h1>
+        <p id="r-text">Each pair looks harmless on its own and never pays the others. The traces one operator leaves (shared victims, exits and phones) join them back into one ring.</p>
+      </div>
+      <div class="reach">
+        <small>Still reachable in this ring</small>
+        <strong id="r-reach">-</strong>
+        <span id="r-reach-sub"></span>
+      </div>
+    </div>
+    <div class="ringbar">
+      <div class="seg" role="group" aria-label="Link edges">
+        <button id="r-off" aria-pressed="true">Money only: separate pairs</button>
+        <button id="r-on" aria-pressed="false">With link edges: one ring</button>
+      </div>
+      <div class="ids" id="r-ids" role="group" aria-label="Ring">
+        <button data-ring="FR0077" aria-pressed="true">FR0077 split ring</button>
+        <button data-ring="FR0006" aria-pressed="false">FR0006 two banks</button>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="panel">
+        <div class="body" style="padding-bottom:0"><p class="verdict" id="r-verdict"></p></div>
+        <div class="canvas"><svg id="ring-svg" role="img" aria-label="Ring graph"></svg></div>
+        <div class="legend">
+          <span id="r-banks" hidden><b style="color:var(--ink)">●</b> Bank A account &nbsp; <b style="color:var(--blue)">●</b> Bank B account</span>
+          <span><i class="solid" style="border-color:var(--money)"></i>money between them</span>
+          <span><i style="border-color:var(--l-exit)"></i>same cash-out point</span>
+          <span><i style="border-color:var(--l-source)"></i>same victims</span>
+          <span><i style="border-color:var(--l-fp)"></i>same phone or device</span>
+          <span><i style="border-color:var(--l-cohort)"></i>opened together</span>
+          <span><i style="border-color:var(--l-sync)"></i>move in lockstep</span>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <header><h2>The ring</h2><span class="note" id="r-band"></span></header>
+          <div class="facts" id="r-facts"></div>
+          <div class="ev" id="r-ev">Hover an account to see who it is tied to. Click a dashed line to read its evidence.</div>
+        </div>
+        <div class="panel">
+          <header><h2 id="r-joins-h">What joins the pairs</h2><span class="note">Each link says why</span></header>
+          <ul class="joins" id="r-joins"></ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ATTACKER ================= -->
+  <section class="page" id="page-attacker">
+    <div class="crumbs"><span>Attacker test</span></div>
+    <div class="hero">
+      <div>
+        <h1>The rings fought back, and were still caught</h1>
+        <p>Every planted ring was rebuilt under each evasion an operator would try: split into pairs, spread over two banks, cashed out many ways, slowed to months. Same victims, same amounts, new shape. Then scored by the same model.</p>
+      </div>
+      <div class="reach" style="background:var(--blue-soft);border-color:#C9D9F8">
+        <small style="color:var(--blue)">All evasions at once</small>
+        <strong style="color:var(--blue)" id="a-all">-</strong>
+        <span id="a-all-sub"></span>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="panel">
+        <header><h2>Rings caught, by evasion</h2><span class="note">bar = share caught, whisker = 95% interval</span></header>
+        <ul class="bars" id="a-bars"></ul>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <header><h2>Slow it down</h2>
+            <div class="seg" role="group" aria-label="Speed" id="a-speed"></div></header>
+          <div class="kpis" id="a-speed-k"></div>
+          <div class="body"><svg class="spark" id="a-speed-s"></svg></div>
+        </div>
+        <div class="panel">
+          <header><h2>Any size</h2>
+            <div class="seg" role="group" aria-label="Size" id="a-size"></div></header>
+          <div class="kpis" id="a-size-k"></div>
+          <div class="body"><svg class="spark" id="a-size-s"></svg></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= PRIVACY ================= -->
+  <section class="page" id="page-privacy">
+    <div class="crumbs"><span>Privacy and results</span></div>
+    <div class="hero">
+      <div>
+        <h1 id="p-title">Two banks, no customer list exchanged</h1>
+        <p>Each bank shares only accounts it already scores high, as keyed tokens. The curve below prices privacy: rings caught against the share of customers disclosed.</p>
+      </div>
+      <div class="reach" style="background:var(--blue-soft);border-color:#C9D9F8">
+        <small style="color:var(--blue)">Customers disclosed at the operating point</small>
+        <strong style="color:var(--blue)" id="p-disc">-</strong>
+        <span id="p-disc-sub"></span>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="panel">
+        <header><h2>Disclosure budget</h2><span class="note">labels: honest accounts frozen by the join</span></header>
+        <div class="body"><svg id="p-curve" style="width:100%;height:360px"></svg></div>
+        <div class="legend">
+          <span><i class="solid" style="border-color:var(--blue)"></i>strict rule (what we ship)</span>
+          <span><i style="border-color:var(--red)"></i>loose rule: every trace counts</span>
+          <span><i style="border-color:var(--muted)"></i>each bank alone</span>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <header><h2>Each bank alone vs joined</h2></header>
+          <table class="t" id="p-cross"></table>
+        </div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:18px">
+      <header><h2>Test-month results against our targets</h2><span class="note">May and June, never used for tuning</span></header>
+      <table class="t" id="p-metrics"></table>
+    </div>
+  </section>
+
+  <!-- ================= CASES ================= -->
+  <section class="page" id="page-cases">
+    <div class="crumbs"><span>Cases</span></div>
+    <div class="hero">
+      <div>
+        <h1>A hold needs two people, and a way back</h1>
+        <p>The analyst who requests a hold cannot approve it. A customer can challenge; a reversal is sent to the other bank and the ring is rescored without the account.</p>
+      </div>
+      <div class="reach" style="background:var(--canvas);border-color:var(--line)">
+        <small style="color:var(--muted)">Reversals per 100 holds</small>
+        <strong style="color:var(--ink)" id="c-rev">0</strong>
+        <span id="c-rev-sub"></span>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="panel">
+        <header><h2 id="c-title">No case open</h2><span class="note" id="c-state"></span></header>
+        <div class="body" id="c-body"><div class="empty">Open an alert and press "Request a hold".</div></div>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <header><h2>Notices sent to the other bank</h2></header>
+          <table class="t" id="c-notices"></table>
+        </div>
+        <div class="panel">
+          <header><h2>Cost of being wrong</h2><span class="note">honest accounts the join would freeze</span></header>
+          <table class="t" id="c-cost"></table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
