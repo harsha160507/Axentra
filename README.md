@@ -6,6 +6,8 @@
 
 <p>Cross-bank money-mule ring detection where banks share only scrambled tokens, never customer lists.</p>
 
+<p><a href="#results"><b>See the results</b></a></p>
+
 <p>
 <img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white">
 <img alt="pandas 3.1" src="https://img.shields.io/badge/pandas-3.1-150458?logo=pandas&logoColor=white">
