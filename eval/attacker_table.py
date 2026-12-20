@@ -217,6 +217,11 @@ def summary_text(table: pd.DataFrame) -> str:
           f"from the first inflow to the first eval date with a member at freeze+ (resolution {step} days, so "
           f"values below ~{24 * step} h mean 'by the next eval date'). Rings already flagged before their first "
           "inflow (fresh members flagged on identity traces) are counted in the last column, not as 0 hours.",
+          "- The ring set per row uses the planted activity dates (`last_active_ts >= 1 May`, not recomputed "
+          "after the rebuild), so every row is measured on the same rings. Side effect: a slowed ring whose "
+          "rebuilt flow first reaches May-Jun is not counted (12 in slow_months), and a few counted rings have "
+          "no rebuilt flow in May-Jun.",
+          "- `size_50_100` = 3 rings, not the 4 large ones: one of them ended before 1 May (count only).",
           "- Merchant-hub rows count the 300 lookalike merchant-hub accounts put at freeze+ on the joined bands "
           "(P4 operating point), passports off / on; lower is better. Passports change no band on this data (P4).",
           f"- `{NO_IDENTITY_ROW}`: plain world with {', '.join(IDENTITY_FEATURES)} set to their median "
