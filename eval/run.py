@@ -19,15 +19,58 @@ def _fmt(v, pct=False):
     return f"{v:,.4g}" if isinstance(v, float) else f"{v:,}"
 
 
+def _lakh(rs: float) -> str:
+    return f"Rs {rs / 1e5:,.1f} lakh"
+
+
+def targets_not_met(metrics: pd.DataFrame) -> list[str]:
+    """Plain sentences for every metric that misses its target, with the cause in one line."""
+    d = metrics.attrs.get("detail", {})
+    v = metrics.set_index("metric")
+    miss = v.index[v.met.astype(str) == "False"]
+    if len(miss) == 0:
+        return ["All metric targets are met."]
+    hb = d.get("honest_actioned_by_archetype", {})
+    mix = ", ".join(f"{k} {n:,}" for k, n in list(hb.items())[:4])
+    cause = {
+        "precision_freeze": "an account counts as actioned if it reaches freeze+ on **any one** of 61 daily scoring "
+                            f"dates; {d.get('honest_actioned', 0):,} honest accounts do so at least once ({mix})",
+        "false_positive_rate": "the same any-day rule, at the lower monitor cut (0.30): one noisy day is enough",
+        "genuine_touched_per_10k": "same cause as precision: honest lookalikes reaching freeze+ on a single day",
+        "ring_detection_rate": "rings with no member at freeze+ on any test day",
+        "account_recall": "mule accounts never at freeze+ in the test months",
+        "baseline_gap": "the baseline reaches as many rings at the same alert budget",
+    }
+    out = ["**Targets not met** (stated plainly; nothing was tuned on the test months):", ""]
+    for k in miss:
+        r = v.loc[k]
+        val = (f"{r.value:,.0f} per 10k" if k == "genuine_touched_per_10k"
+               else f"{100 * r.value:.1f}%" if k != "baseline_gap" else f"{100 * r.value:+.1f} points")
+        out.append(f"- `{k}` = {val} vs target {r.target}: {cause.get(k, '')}.")
+    out += ["", "Ring detection, account recall and the baseline gap are where the system is meant to win; "
+            "the false-positive side is the cost of scoring every day without a persistence rule (a flag that "
+            "must hold for 2+ days would cut it; not tried, it would be tuning after seeing the test months)."]
+    return out
+
+
 def summary_text(metrics: pd.DataFrame, cross: pd.DataFrame, attacker_md: str) -> str:
     d = metrics.attrs.get("detail", {})
-    L = ["# P6: evaluation (B8), test months (1 May-30 Jun)", "", "## Metric table", "",
+    L = ["# P6: evaluation (B8), test months (1 May-30 Jun)", "", *targets_not_met(metrics), "", "## Metric table", "",
          "| metric | value | 95% interval | target | met |", "|---|---|---|---|---|"]
     rate = {"precision_freeze", "ring_detection_rate", "account_recall", "false_positive_rate", "baseline_gap"}
     for r in metrics.to_dict("records"):
         p = r["metric"] in rate
         iv = f"{_fmt(r['lo'], p)}-{_fmt(r['hi'], p)}" if r["lo"] == r["lo"] else ""
-        L.append(f"| {r['metric']} | {_fmt(r['value'], p)} | {iv} | {r['target']} | {r['met']} |")
+        val = _fmt(r["value"], p)
+        if r["metric"] == "money_not_recovered_per_1k":
+            val = f"{_lakh(r['value'])} per 1,000 accounts"
+        elif r["metric"] == "time_to_catch_hours":
+            val = f"{r['value']:.1f} h (n = {d.get('rings_timed', '?')} rings)"
+        elif r["metric"] == "analyst_hours_saved":
+            val = f"{r['value']:,.1f} h"
+        elif r["metric"] == "genuine_touched_per_10k":
+            val = f"{r['value']:,.0f}"
+        L.append(f"| {r['metric']} | {val} | {iv} | {r['target']} | {r['met']} |")
     if d:
         L += ["", f"- Baseline at the same alert budget (K = {d['budget_k']} new alerts/day, 61 days): ours reaches "
               f"{d['ours_rings']}/{d['n_rings']} active rings, the baseline {d['baseline_rings']}/{d['n_rings']}; "
@@ -35,8 +78,10 @@ def summary_text(metrics: pd.DataFrame, cross: pd.DataFrame, attacker_md: str) -
               f"- Same freeze threshold (0.60, secondary): ours {d['ours_rings_at_freeze']} rings with "
               f"{d['ours_flagged_at_freeze']:,} accounts flagged; baseline {d['baseline_rings_at_freeze']} rings with "
               f"{d['baseline_flagged_at_freeze']:,} accounts flagged.",
-              f"- Time to catch over {d['rings_timed']} rings that started in May-Jun; median money still reachable "
-              f"at catch (inflow - outflow of the ring) Rs {d['money_reachable_at_catch_median']:,.0f}.",
+              f"- Time to catch over {d['rings_timed']} rings that started in May-Jun and were caught after their "
+              f"first inflow (daily scores; {d.get('rings_caught_before_inflow', 0)} more were already at freeze+ "
+              f"before it, counted apart); median money still reachable at catch (inflow - outflow of the ring) "
+              f"Rs {d['money_reachable_at_catch_median']:,.0f}.",
               f"- Analyst load: {d['alerts_before']:,} account alerts -> {d['cases_after']:,} cases "
               "(one per found ring + accounts outside rings), 12 min per review."]
     L += ["", "## Cross-bank table (B8.5)", "", "| row | ring detection | 95% interval | precision | "
@@ -47,8 +92,13 @@ def summary_text(metrics: pd.DataFrame, cross: pd.DataFrame, attacker_md: str) -
         L.append(f"| {r['row']} | {_fmt(r['ring_detection_rate'], True)} ({k}/{n}) | "
                  f"{_fmt(r['lo'], True)}-{_fmt(r['hi'], True)} | {r['precision']:.3f} | "
                  f"{r['false_positives_added']} | {r['pct_customers_disclosed']:.1f} |")
-    L += ["", "A bank alone: denominator = active rings with a member in that bank; detected when one of its own "
-          "members is at freeze+ on its own scores.", "", attacker_md.replace("# P6: attacker table", "## Attacker table")]
+    L += ["", "- A bank alone: denominator = active rings with a member in that bank; detected when one of its own "
+          "members is at freeze+ on its own scores. It shares nothing, so 0 honest accounts added and 0% disclosed "
+          "by definition.",
+          "- **Passports changed no outcome on this data**: the links they down-weight (x0.4) are not the ones that "
+          "lift any account across the 0.55 strong-link rule, so off and on are identical (also on the P4 curve).",
+          "- The joined row reaches the same rings as the two banks' own scores combined: the join adds the "
+          "cross-bank evidence and the whole-ring view, not extra rings under the B8.1 metric.", "", attacker_md.replace("# P6: attacker table", "## Attacker table")]
     return "\n".join(L) + "\n"
 
 
