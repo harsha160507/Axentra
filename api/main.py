@@ -82,7 +82,7 @@ def create_app(store=None) -> FastAPI:
     def create_case(body: NewCase):
         """Flag the account and request a hold as `user` (the maker)."""
         acc = call(store.account, body.token)
-        codes = [r["code"] for r in acc["reasons"] if r.get("fired", True)] or [r["code"] for r in acc["reasons"]]
+        codes = [r["code"] for r in acc["reasons"]]      # the 3-6 codes shown to the analyst
         cid = cases.flag(body.token, acc["band"], codes)
         return call(cases.request_hold, cid, body.user)
 
