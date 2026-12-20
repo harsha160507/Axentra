@@ -153,3 +153,27 @@ def test_money_not_recovered_counts_ring_flow_only_and_cases_skip_idle_rings(sma
     idle = pd.DataFrame({"ring_id": ["IDLE"] * 2, "account_id": acc.loc[~acc.is_mule, "account_id"].head(2)})
     with_idle = M.metric_table(small_world, small_scored.scores, small_world["rings"], base, rings_found=idle)
     assert with_idle.attrs["detail"]["cases_after"] <= with_idle.attrs["detail"]["alerts_before"]
+
+
+def test_hold_rule_needs_consecutive_days_and_a_ring():
+    d = pd.to_datetime(["2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04"])
+    s = pd.DataFrame({"account_id": ["A"] * 4 + ["B"] * 4 + ["C"] * 4, "scoring_date": list(d) * 3,
+                      "band": ["freeze", "clear", "escalate", "monitor",            # A: never 3 days in a row
+                               "freeze", "escalate", "freeze", "freeze",            # B: held, in a ring
+                               "freeze", "freeze", "escalate", "clear"]})           # C: held, no ring
+    h = M.held_bands(s, pd.Series({"B": 0.7, "C": 0.5}), days=3, gate=0.60)
+    top = h.groupby("account_id").band.agg(lambda x: max(x, key=M._RANK.get))
+    assert top.to_dict() == {"A": "clear", "B": "freeze", "C": "monitor"}
+    assert M.held_bands(s, None, days=1).band.tolist() == s.band.tolist()   # no rule = unchanged
+
+
+def test_hold_counts_the_strongest_held_band_not_the_top_score_day(small_world, small_scored):
+    from core.score import ACTION_BANDS
+    s = small_scored.scores[small_scored.scores.scoring_date >= pd.Timestamp("2026-05-01")]
+    h = M.held_bands(s, None)
+    held_any = set(h.loc[h.band.isin(ACTION_BANDS), "account_id"])
+    from eval.baseline import baseline_scores
+    m = M.metric_table(small_world, small_scored.scores, small_world["rings"], baseline_scores(small_world))
+    mule = small_world["accounts"].set_index("account_id").is_mule.astype(bool)
+    exp = mule.reindex(sorted(held_any)).mean()
+    assert abs(m.set_index("metric").value["precision_freeze"] - exp) < 1e-12

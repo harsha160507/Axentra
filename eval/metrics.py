@@ -24,6 +24,31 @@ TARGETS = {
     "baseline_gap": (">", 0.0),
 }
 
+# Hold rule (added 20 Dec 2026 after the first evaluation, see README Limitations): a band counts on a
+# day only if the account held it on HOLD_DAYS consecutive daily scoring dates ("a hold needs evidence
+# that lasts"), and freeze/escalate count only for members of a found ring with ring score >= RING_GATE
+# (the freeze cut); other freeze+ accounts stay single-account monitor alerts ("a hold needs a ring").
+HOLD_DAYS = 3
+RING_GATE = 0.60
+_RANK = {"clear": 0, "monitor": 1, "freeze": 2, "escalate": 3}
+_BAND = {v: k for k, v in _RANK.items()}
+
+
+def held_bands(scores, ring_score=None, days: int = HOLD_DAYS, gate: float = RING_GATE):
+    """Daily scores with `band` replaced by the held band: the lowest band over the last `days`
+    scoring dates of that account (first days-1 dates: clear), then freeze+ demoted to monitor
+    unless `ring_score` (account_id -> best found-ring score) is >= gate. ring_score None = no gate."""
+    s = scores.sort_values(["account_id", "scoring_date"]).copy()
+    r = s.band.map(_RANK)
+    if days > 1:
+        r = r.groupby(s.account_id).transform(lambda x: x.rolling(days, min_periods=days).min()).fillna(0)
+    r = r.astype(int)
+    if ring_score is not None:
+        ok = s.account_id.map(ring_score).fillna(0).to_numpy() >= gate
+        r = r.where(~((r >= 2) & ~ok), 1)
+    s["band"] = r.map(_BAND)
+    return s
+
 
 def wilson(k: int, n: int, z: float = Z95) -> tuple[float, float]:
     """Wilson score interval for k successes in n trials."""
@@ -90,20 +115,34 @@ def _budget_ring_rate(alerts, accounts, ring_ids) -> tuple[int, int]:
     return int(hit.nunique()), len(ring_ids)
 
 
-def metric_table(tables, scores, rings, baseline_scores, rings_found=None, k: int = ALERT_BUDGET_K):
+def metric_table(tables, scores, rings, baseline_scores, rings_found=None, k: int = ALERT_BUDGET_K,
+                 ring_stats=None, hold: bool = True):
     """DataFrame metric, value, lo, hi, target, met. Test months only.
 
     `scores`: daily account scores (account_id, scoring_date, p_mule, band); `baseline_scores`:
     account_id, scoring_date, p_baseline; `rings_found` (optional): the P3 rings, for analyst hours.
-    The frame's attrs carry `detail` (counts and the budget comparison) for the summary."""
+    The frame's attrs carry `detail` (counts and the budget comparison) for the summary.
+    `hold` applies `held_bands` (ring gate only when `rings_found` and `ring_stats` are given); the
+    first-evaluation numbers (any single day, no gate) go to detail["any_day"] for the side by side.
+    The baseline gap uses the raw daily score queue either way."""
     from core.links import TEST_START
     from core.score import ACTION_BANDS
     from xbank.disclosure import active_rings
     acc, tx = tables["accounts"], tables["transactions"]
     end = pd.Timestamp("2026-07-01")
     s = scores[scores.scoring_date >= TEST_START]
+    raw = s
+    if hold:
+        rscore = None
+        if rings_found is not None and ring_stats is not None and len(rings_found):
+            rscore = rings_found.merge(ring_stats[["ring_id", "ring_score"]], on="ring_id") \
+                .groupby("account_id").ring_score.max()
+        s = held_bands(s, rscore)
     mule = acc.set_index("account_id").is_mule.astype(bool)
-    top = s.loc[s.groupby("account_id").p_mule.idxmax()].set_index("account_id").band
+    if hold:   # strongest held band on any day (the held band need not peak on the top-score day)
+        top = s.band.map(_RANK).groupby(s.account_id).max().map(_BAND)
+    else:
+        top = s.loc[s.groupby("account_id").p_mule.idxmax()].set_index("account_id").band
     actioned = top.index[top.isin(ACTION_BANDS)]
     act = active_rings(rings)
     members = acc.loc[acc.ring_id.isin(act), "account_id"]
@@ -179,7 +218,7 @@ def metric_table(tables, scores, rings, baseline_scores, rings_found=None, k: in
     detail.update(alerts_before=before, cases_after=after)
 
     # baseline gap at the same alert budget: K new alerts per day, ring detection over active rings
-    ours = new_alerts_at_budget(s.rename(columns={"p_mule": "score"})[["account_id", "scoring_date", "score"]], k)
+    ours = new_alerts_at_budget(raw.rename(columns={"p_mule": "score"})[["account_id", "scoring_date", "score"]], k)
     b = baseline_scores[baseline_scores.scoring_date >= TEST_START].rename(columns={"p_baseline": "score"})
     theirs = new_alerts_at_budget(b[["account_id", "scoring_date", "score"]], k)
     ko, n_r = _budget_ring_rate(ours, acc, act)
@@ -193,6 +232,10 @@ def metric_table(tables, scores, rings, baseline_scores, rings_found=None, k: in
     kb2 = int(acc.loc[acc.ring_id.isin(act) & acc.account_id.map(bt).ge(0.60), "ring_id"].nunique())
     detail.update(baseline_rings_at_freeze=kb2, ours_rings_at_freeze=kr,
                   baseline_flagged_at_freeze=int((bt >= 0.60).sum()), ours_flagged_at_freeze=n)
+    if hold:
+        old = metric_table(tables, scores, rings, baseline_scores, rings_found, k, hold=False)
+        detail["any_day"] = {m: float(v) for m, v in old.set_index("metric").value.items()}
+        detail.update(hold_days=HOLD_DAYS, ring_gate=RING_GATE if rscore is not None else None)
     out = pd.DataFrame(rows)
     out.attrs["detail"] = detail
     return out
