@@ -84,6 +84,17 @@ def mock_tables() -> dict[str, list[dict]]:
     }
 
 
+def _frame(scenario: str, n: int, k: int) -> dict:
+    kind = "count" if n < 30 else "rate"
+    return {"scenario": scenario, "n_rings": n, "kind": kind,
+            "ring_detection_rate": None if kind == "count" else k / n, "lo": None if kind == "count" else 0.6,
+            "hi": None if kind == "count" else 0.9, "detected": k, "precision": 0.8, "time_to_catch_hours": 30.0,
+            "timeline": [{"date": "2026-05-01", "caught": 0}, {"date": "2026-06-01", "caught": k}]}
+
+
 def mock_animation() -> dict:
-    return {"speed": [{"slow_level": s, "detection_rate": r} for s, r in [(0, 0.9), (1, 0.8), (2, 0.7)]],
-            "size": [{"size": n, "detection_rate": r} for n, r in [(3, 0.6), (10, 0.85), (50, 0.95)]]}
+    """Same schema as eval.attacker_table.frames()."""
+    return {"eval_dates": ["2026-05-01", "2026-06-01"],
+            "speed": [_frame(s, 100, 80 - 10 * i) for i, s in
+                      enumerate(("plain", "slow_days", "slow_weeks", "slow_months"))],
+            "size": [_frame("size_3_5", 120, 70), _frame("size_6_20", 120, 100), _frame("size_50_100", 4, 4)]}
