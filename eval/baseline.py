@@ -81,6 +81,37 @@ def baseline_auc(tables, months=(1, 2, 3, 4), seed: int = 0) -> float:
     return float(roc_auc_score(y, p))
 
 
+def _month_frames(tables, months) -> tuple[pd.DataFrame, np.ndarray]:
+    """Stack one-month feature windows (one row per account and month) with their labels."""
+    X, y = [], []
+    for m in months:
+        f = baseline_features(tables, (m,))
+        X.append(f)
+        y.append(_labels(tables, (m,)).reindex(f.account_id).to_numpy())
+    return pd.concat(X, ignore_index=True), np.concatenate(y)
+
+
 def baseline_scores(tables, train_months=(1, 2, 3, 4), test_months=(5, 6)):
-    """Fit on train months, score test months: account_id, scoring_date, p_baseline."""
-    raise NotImplementedError("phase 6: baseline")
+    """Fit on train months, score test months: account_id, scoring_date, p_baseline.
+
+    Trained on one-month windows (each account x month of `train_months`), so a test month is scored
+    on the same scale. A test date gets the score of its **whole** month (some lookahead inside the
+    month): this favours the baseline, so a positive gap is conservative. Scoring dates match
+    `core.features.scoring_dates()` in the test months (daily)."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    from eval.split import month_start
+
+    feats, y = _month_frames(tables, train_months)
+    keep = ~np.isnan(y)
+    model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
+    model.fit(_design(feats)[keep], y[keep].astype(int))
+    out = []
+    for m in test_months:
+        f = baseline_features(tables, (m,))
+        p = model.predict_proba(_design(f))[:, 1]
+        days = pd.date_range(month_start(m), month_start(m + 1), freq="D", inclusive="left")
+        for d in days:
+            out.append(pd.DataFrame({"account_id": f.account_id.to_numpy(), "scoring_date": d, "p_baseline": p}))
+    return pd.concat(out, ignore_index=True)
