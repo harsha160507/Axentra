@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -20,6 +21,11 @@ from api.store import NotFound, Store  # noqa: E402
 
 SPINE_RING = "FR0077"     # results/spine_demo.md: split_shared R172 rejoined with links on
 BAND_COLOUR = {"clear": "#9ca3af", "monitor": "#facc15", "freeze": "#f97316", "escalate": "#dc2626"}
+NOVELTY = ("A mule operator who splits the ring, slows it down, cashes out several ways and picks any size "
+           "from 3 to 100 is still caught, across two banks joined without either exposing its customer list, "
+           "and we measure what each evasion costs us.")
+SPEED_FRAMES = ("plain", "slow_days", "slow_weeks", "slow_months")
+SIZE_FRAMES = ("size_3_5", "size_6_20", "size_50_100")
 LINK_COLOUR = {"common_exit": "#2563eb", "common_source": "#16a34a", "shared_fingerprint": "#9333ea",
                "opening_cohort": "#0891b2", "sync_timing": "#db2777"}
 
@@ -74,6 +80,35 @@ def dot(r: dict) -> str:
     return "\n".join(lines)
 
 
+def csv(name: str) -> pd.DataFrame | None:
+    path = ROOT / "results" / name
+    return pd.read_csv(path) if path.exists() else None
+
+
+def cell(row: dict) -> str:
+    """kind=count rows (< 30 rings) as "k of n", rates with their Wilson interval."""
+    if row.get("kind") == "count":
+        return f"{int(row.get('detected') or 0)} of {int(row.get('n_rings') or 0)}"
+    return f"{row['ring_detection_rate']:.1%} [{row['lo']:.1%}, {row['hi']:.1%}]"
+
+
+def frame_panel(label: str, rows: list[dict], options: tuple[str, ...], key: str) -> None:
+    by = {r["scenario"]: r for r in rows}
+    opts = [o for o in options if o in by] or [r["scenario"] for r in rows]
+    if not opts:
+        return
+    pick = st.select_slider(label, opts, key=key)
+    r = by[pick]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Ring detection", cell(r))
+    c2.metric("Precision", "n/a" if r.get("precision") is None else f"{r['precision']:.2f}")
+    tc = r.get("time_to_catch_hours")
+    c3.metric("Median time to catch", "n/a" if tc is None or pd.isna(tc) else f"{tc:.0f} h")
+    tl = pd.DataFrame(r.get("timeline") or [])
+    if len(tl):
+        st.line_chart(tl.set_index("date")["caught"], height=180)
+
+
 def results_table(name: str) -> pd.DataFrame | None:
     try:
         return pd.DataFrame(store().table(name))
@@ -83,7 +118,7 @@ def results_table(name: str) -> pd.DataFrame | None:
 
 st.title("Axentra: cross-bank mule rings")
 tab_q, tab_ring, tab_disc, tab_att, tab_cases = st.tabs(
-    ["Queue + evidence", "Ring view", "Disclosure curve", "Attacker + cross-bank", "Cases"])
+    ["Queue + evidence", "Ring view", "Results + disclosure", "Attacker + cross-bank", "Cases + cost"])
 
 with tab_q:
     bank = st.radio("Bank", ["A", "B"], horizontal=True)
@@ -114,6 +149,22 @@ with tab_q:
                 cb.request_hold(cid, "analyst1")
                 st.success(f"Case {cid} opened: hold requested. Approve it in the Cases tab.")
 
+    st.divider()
+    st.subheader("Left out: the honest lookalike")
+    try:
+        lk = store().lookalike()
+        st.write(f"Merchant `{lk['token'][:12]}` (bank {lk['bank']}): band **{lk['band']}**, "
+                 f"score {lk['score_joined']:.3f}. {lk['why']}.")
+        pp = lk["passport"]
+        if pp:
+            st.write(f"Passport: {pp['claim']} issued {str(pp['issued'])[:10]}, "
+                     + ("active (links through it x0.4)" if pp["active"]
+                        else f"withdrawn {str(pp['withdrawn_at'])[:10]} ({pp['withdraw_reason']})"))
+        for c in lk["counter_evidence"]:
+            st.write(f"{'✔' if c['fired'] else '✘'} **{c['check']}**: {c['detail']}")
+    except NotFound as e:
+        st.info(str(e))
+
 with tab_ring:
     rid = st.text_input("Ring id", SPINE_RING,
                         help="FR0077 = the spine demo: planted split_shared ring R172 cut into 6 pairs + 1")
@@ -131,6 +182,8 @@ with tab_ring:
                         f"{len(s['rings_links_off'])} separate rings ({', '.join(s['rings_links_off'])}) "
                         f"+ {s['accounts_in_no_ring_links_off']} in none. No money edge crosses a pair.")
         st.graphviz_chart(dot(r), width="stretch")
+        st.caption("FR0077 is all bank B, so the alone/joined toggle changes nothing there; it matters on "
+                   "two-bank rings such as FR0006.")
         st.caption("Grey = money edge; dashed = link edge (blue common_exit, green common_source, "
                    "purple shared_fingerprint, teal opening_cohort, pink sync_timing). Node colour = band.")
         le = [e for e in r["edges"] if e["kind"] == "link"]
@@ -142,6 +195,7 @@ with tab_ring:
         st.warning(str(e))
 
 with tab_disc:
+    st.info(NOVELTY)
     png = ROOT / "results" / "disclosure_curve.png"
     if png.exists():
         st.image(str(png))
@@ -150,6 +204,29 @@ with tab_disc:
         st.dataframe(d, width="stretch")
 
 with tab_att:
+    st.subheader("Attacker sliders (precomputed frames)")
+    try:
+        fr = store().animation()
+        a1, a2 = st.columns(2)
+        with a1:
+            frame_panel("Speed", fr.get("speed", []), SPEED_FRAMES, "speed")
+        with a2:
+            frame_panel("Size", fr.get("size", []), SIZE_FRAMES, "size")
+    except NotFound:
+        st.info("results/attacker_frames.json not written yet (P6).")
+    at = csv("attacker_table.csv")
+    if at is not None and "ring_detection_rate" in at:
+        st.subheader("Detection by scenario (Wilson 95%; < 30 rings shown as k of n)")
+        at = at.assign(label=[cell(r) for r in at.to_dict("records")])
+        rates = at[at.kind != "count"] if "kind" in at else at
+        base = alt.Chart(rates).encode(y=alt.Y("scenario:N", sort=None))
+        chart = (base.mark_bar().encode(x=alt.X("ring_detection_rate:Q", scale=alt.Scale(domain=[0, 1]),
+                                                 title="ring detection rate"))
+                 + base.mark_errorbar().encode(x="lo:Q", x2="hi:Q"))
+        st.altair_chart(chart, width="stretch")
+        counts = at[at.kind == "count"] if "kind" in at else at.iloc[0:0]
+        if len(counts):
+            st.write("Counts: " + "; ".join(f"{r.scenario}: {r.label}" for r in counts.itertuples()))
     for name, title in (("attacker", "Attacker table: detection by evasion"),
                         ("crossbank", "Cross-bank table"), ("metrics", "Metrics (test months)")):
         st.subheader(title)
@@ -160,6 +237,34 @@ with tab_att:
             st.dataframe(t, width="stretch")
 
 with tab_cases:
+    st.subheader("Cost panel")
+    ct = csv("crossbank_table.csv")
+    k1, k2 = st.columns(2)
+    with k1:
+        st.markdown("**False positives added by the join, passports off vs on**")
+        if ct is None:
+            st.info("results/crossbank_table.csv not written yet (P6).")
+        else:
+            st.dataframe(ct, width="stretch", hide_index=True)
+    with k2:
+        st.markdown("**Disclosure curves: honest accounts added per rule**")
+        curves = {"strict, passports on": csv("disclosure_curve.csv"),
+                  "strict, passports off": csv("disclosure_curve_passports_off.csv"),
+                  "loose rule": csv("disclosure_curve_loose.csv")}
+        cdf = pd.concat([d.assign(variant=k) for k, d in curves.items() if d is not None], ignore_index=True) \
+            if any(d is not None for d in curves.values()) else None
+        if cdf is None:
+            st.info("disclosure curves not written yet.")
+        else:
+            st.dataframe(cdf.pivot_table(index="threshold", columns="variant", values="false_positives_added")
+                         .sort_index(ascending=False), width="stretch")
+            loose = curves["loose rule"]
+            if loose is not None:
+                worst = loose.loc[loose.ring_detection_rate.idxmax()]
+                st.caption(f"The loose rule reaches {worst.ring_detection_rate:.1%} of rings at "
+                           f"{worst.pct_customers_disclosed:.1f}% disclosed but adds "
+                           f"{int(worst.false_positives_added):,} honest accounts to freeze+; the strict rule adds 0-5.")
+    st.divider()
     cb = cases()
     st.caption("flagged → hold_requested → held → challenged → reversed | upheld. Approver must differ.")
     all_cases = [cb.get(c) for c in cb._cases]
