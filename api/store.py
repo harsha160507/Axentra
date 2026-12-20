@@ -26,7 +26,8 @@ TABLE_FILES = {"metrics": "metrics.csv", "attacker": "attacker_table.csv",
                "crossbank": "crossbank_table.csv", "disclosure": "disclosure_curve.csv"}
 ANIMATION_FILE = "attacker_frames.json"
 NOT_A_REASON = "COUNTER_EVIDENCE_CHECKED"
-ACCOUNT_ID = re.compile(r"\bAC\d{6}\b")
+# any case, also glued to "_" or a letter/digit; not inside a hex token (no hex char right before or after)
+ACCOUNT_ID = re.compile(r"(?<![a-f])AC\d{6}(?![0-9a-f])", re.I)
 HELPER_FEATURES = ("in_30d", "out_30d", "outflow_cps_pct_30d", "exit_types_30d", "cohort_size",
                    "shared_fp_undeclared")
 
@@ -99,7 +100,7 @@ class Store:
         if text is None:
             return None
         tok = self._tok()
-        return ACCOUNT_ID.sub(lambda m: tok.get(m.group(0), "[account]"), str(text))
+        return ACCOUNT_ID.sub(lambda m: tok.get(m.group(0).upper(), "[account]"), str(text))
 
     _scrub = scrub
 

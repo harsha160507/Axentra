@@ -26,7 +26,8 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-ACCOUNT_ID = re.compile(r"\bAC\d{6}\b")
+# any case, also glued to "_" or a letter/digit; not inside a hex token (no hex char right before or after)
+ACCOUNT_ID = re.compile(r"(?<![a-f])AC\d{6}(?![0-9a-f])", re.I)
 OTHER_BANK = {"A": "B", "B": "A"}
 
 

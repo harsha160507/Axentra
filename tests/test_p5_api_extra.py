@@ -177,3 +177,11 @@ def test_lookalike_left_out_with_passport_and_counter_evidence(client):
     assert j["passport"]["active"] is True and j["passport"]["withdrawn_at"] is None
     fired = {c["check"] for c in j["counter_evidence"] if c["fired"]}
     assert {"repeat_counterparties", "steady_history", "passport"} <= fired
+
+
+def test_scrub_catches_glued_and_lowercase_ids_but_not_hex_tokens():
+    from api.cases import default_scrub
+    out = default_scrub("id_AC123456 / 2AC123456 / ac123456 / AC000001.")
+    assert "123456" not in out and "000001" not in out
+    tok = "3fac1234567b9e" + "0" * 18
+    assert default_scrub(f"token {tok}") == f"token {tok}"
