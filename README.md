@@ -188,6 +188,20 @@ The strict disclosure curve is flat at 95.6% from 4.7% to 19.5% of customers dis
 - **Cases live in API memory** and reset when the server restarts; there is no database.
 - **One process plays both banks and the matching service** in the demo; the boundary is in the code, not in separate deployments.
 
+## Future scope
+
+| Direction | What it would add |
+|---|---|
+| Real cryptographic matching (private set intersection) | Banks learn only the overlap of their flagged accounts, not even each other's tokens. HMAC tokens are enough to show the disclosure budget; PSI would make the matching service blind too. |
+| More than two banks | A consortium-wide join. The join already takes any number of banks, so this is integration work rather than a new method. |
+| Live streaming scores | Scoring as payments arrive instead of daily batches, so a ring is held before the money leaves, not the next morning. |
+| Precision and false-positive work | Learned thresholds per customer segment, counting alerts per day instead of "flagged on any one day", and feedback from upheld or reversed holds, aimed at the missed precision (85%) and FPR (1%) targets. |
+| Learned link weights | Fit the link-edge weights and the 0.55 strong-link cut-off from data instead of defaults, and widen the shared-victim window, so the split rings that sit just under the cut-off are rejoined. |
+| Bank trust weighting | Weight another bank's signals by how often its holds stood up, once there is enough history to do it fairly (it must not punish banks honest enough to reverse). |
+| Rates for 50-100 account rings | A detection rate with an interval for very large rings (four are planted today and reported as counts), which needs a larger generator. |
+| Production case desk | A persistent case store with an audit trail, analyst roles and the customer challenge flow wired to real channels, plus separate deployments for each bank and the matching service. |
+| Validation on real data | A pilot with partner banks' historical, anonymised data to test the method beyond the synthetic world, and consortium governance for who runs the matching service and holds the key. |
+
 ## How to run locally
 
 Requires Python 3.13 (3.14 may lack wheels for lightgbm, igraph or leidenalg on Windows).
