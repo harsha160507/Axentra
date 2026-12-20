@@ -1,6 +1,28 @@
-# Axentra
+<div align="center">
 
-**Cross-bank money-mule ring detection where banks share only scrambled tokens, never customer lists.**
+<h1>Axentra</h1>
+
+<h3>Split the ring. Slow it down. Spread it across banks. Still caught.</h3>
+
+<p>Cross-bank money-mule ring detection where banks share only scrambled tokens, never customer lists.</p>
+
+<p>
+<img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white">
+<img alt="pandas 3.1" src="https://img.shields.io/badge/pandas-3.1-150458?logo=pandas&logoColor=white">
+<img alt="NumPy 2.5" src="https://img.shields.io/badge/NumPy-2.5-013243?logo=numpy&logoColor=white">
+<img alt="LightGBM 4.7" src="https://img.shields.io/badge/LightGBM-4.7-2E7D32">
+<img alt="scikit-learn 1.10" src="https://img.shields.io/badge/scikit--learn-1.10-F7931E?logo=scikitlearn&logoColor=white">
+<img alt="igraph + Leiden" src="https://img.shields.io/badge/igraph%20%2B%20Leiden-1.0%20%2F%200.12-5C6BC0">
+<img alt="NetworkX 3.7" src="https://img.shields.io/badge/NetworkX-3.7-4B8BBE">
+<img alt="FastAPI 0.168" src="https://img.shields.io/badge/FastAPI-0.168-009688?logo=fastapi&logoColor=white">
+<img alt="Streamlit 1.68" src="https://img.shields.io/badge/Streamlit-1.68-FF4B4B?logo=streamlit&logoColor=white">
+<img alt="HMAC-SHA256" src="https://img.shields.io/badge/privacy-HMAC--SHA256%20tokens-13233A">
+<img alt="pytest 182 tests" src="https://img.shields.io/badge/pytest-182%20tests-0A9EDC?logo=pytest&logoColor=white">
+</p>
+
+<img alt="Axentra analyst desk: mule alerts queue with the evidence panel" src="docs/img/alerts.png" width="900">
+
+</div>
 
 **Built with:** Python 3.13 · pandas · NumPy · PyArrow · Faker · PyYAML · LightGBM · scikit-learn · SciPy · statsmodels · NetworkX · python-igraph · leidenalg · matplotlib · FastAPI · Uvicorn · Pydantic · HMAC-SHA256 · vanilla HTML/CSS/JavaScript web desk · Streamlit (fallback UI) · pytest
 
