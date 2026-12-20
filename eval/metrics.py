@@ -141,6 +141,9 @@ def metric_table(tables, scores, rings, baseline_scores, rings_found=None, k: in
     ring_of = acc.set_index("account_id").ring_id
     # ring flow only (rings.txn_ids): members' everyday income and spending are not mule money
     flow_ids = set().union(*[set(x) for x in r.txn_ids.reindex(act).dropna()]) if "txn_ids" in r else None
+    if flow_ids is None:
+        import warnings
+        warnings.warn("rings has no txn_ids: money figures fall back to all member flows (overstated)")
     rtx = tx if flow_ids is None else tx[tx.txn_id.isin(flow_ids)]
     t_in = rtx[rtx.dst_account.isin(members)].assign(ring=lambda d: d.dst_account.map(ring_of))
     t_out = rtx[rtx.src_account.isin(members)].assign(ring=lambda d: d.src_account.map(ring_of))
