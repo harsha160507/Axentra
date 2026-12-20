@@ -1,0 +1,106 @@
+"""P5 extras beyond the up-front acceptance tests: 404s, token-only payloads, the reversal path over
+HTTP, and the spine ring on the real store (full)."""
+import json
+
+import numpy as np
+import pytest
+
+from tests.conftest import DATA, require
+
+pytestmark = pytest.mark.p5
+
+
+@pytest.fixture()
+def client():
+    from fastapi.testclient import TestClient
+    from api.main import create_app
+    from api.store import Store
+    return TestClient(create_app(Store.mock()))
+
+
+def _top(client):
+    return client.get("/queue", params={"bank": "A"}).json()[0]
+
+
+def test_raw_account_id_refused(client):
+    assert client.get("/account/AC900001").status_code == 404
+
+
+def test_unknown_ring_case_table(client):
+    assert client.get("/ring/NOPE").status_code == 404
+    assert client.get("/case/C99999").status_code == 404
+    assert client.get("/results/nope").status_code == 404
+    assert client.get("/ring/MR01", params={"view": "sideways"}).status_code == 400
+    assert client.get("/queue", params={"bank": "C"}).status_code == 400
+
+
+def test_missing_results_files_are_404(tmp_path):
+    from fastapi.testclient import TestClient
+    from api.main import create_app
+    from api.store import Store
+    c = TestClient(create_app(Store(tmp_path, tmp_path)))
+    for t in ("metrics", "attacker", "crossbank", "disclosure"):
+        assert c.get(f"/results/{t}").status_code == 404
+    assert c.get("/attacker/animation").status_code == 404
+    (tmp_path / "attacker_table.csv").write_text("scenario,rate\nplain,0.8\n")
+    (tmp_path / "attacker_frames.json").write_text(json.dumps({"speed": []}))
+    assert c.get("/results/attacker").json() == [{"scenario": "plain", "rate": 0.8}]
+    assert c.get("/attacker/animation").json() == {"speed": []}
+
+
+def test_reversal_over_http_sends_notice(client):
+    tok = _top(client)["token"]
+    case = client.post("/case", json={"token": tok, "user": "a1"}).json()
+    cid = case["case_id"]
+    assert case["state"] == "hold_requested" and case["reason_codes"] and "account_id" not in case
+    assert client.post(f"/case/{cid}/reverse", json={"user": "a3", "reason": "x"}).status_code == 409
+    client.post(f"/case/{cid}/approve", json={"user": "a2"})
+    client.post(f"/case/{cid}/challenge", json={"note": "my restaurant"})
+    r = client.post(f"/case/{cid}/reverse", json={"user": "a3", "reason": "lookalike"}).json()
+    assert r["state"] == "reversed" and r["notice"]["token"] == tok and r["notice"]["case_id"] == cid
+    assert client.get("/notices").json()[-1]["case_id"] == cid
+    assert client.get("/dashboard").json()["reversals_per_100_flags"] == pytest.approx(100.0)
+    assert client.post(f"/case/{cid}/approve", json={"user": "a4"}).status_code == 409
+
+
+def test_uphold_path(client):
+    tok = _top(client)["token"]
+    cid = client.post("/case", json={"token": tok, "user": "a1"}).json()["case_id"]
+    client.post(f"/case/{cid}/approve", json={"user": "a2"})
+    client.post(f"/case/{cid}/challenge", json={"note": "n"})
+    assert client.post(f"/case/{cid}/uphold", json={"user": "a3"}).json()["state"] == "upheld"
+
+
+def test_ring_links_off_shows_pairs_apart(client):
+    off = client.get("/ring/MR01", params={"links": "off"}).json()
+    assert len({n["ring_links_off"] for n in off["nodes"]}) == 2
+    assert off["stats"]["rings_links_off"] == ["MR01", "MR02"]
+    alone = client.get("/ring/MR01", params={"view": "alone", "bank": "B"}).json()
+    assert {n["bank"] for n in alone["nodes"]} == {"B"}
+
+
+def test_no_account_id_anywhere_in_payloads():
+    from fastapi.testclient import TestClient
+    from api.main import create_app
+    from api.mock_data import mock_frames, mock_tables, mock_animation
+    from api.store import Store
+    frames = mock_frames()
+    frames["link_edges"].at[0, "evidence"] = np.array(["AC900005", "T1", "T2"], dtype=object)
+    c = TestClient(create_app(Store("results", "data", frames=frames, tables=mock_tables(),
+                                    animation=mock_animation())))
+    tok = _top(c)["token"]
+    bodies = [c.get("/queue", params={"bank": b}).text for b in "AB"]
+    bodies += [c.get(f"/account/{tok}").text, c.get("/ring/MR01").text, c.get("/ring/MR01?links=off").text]
+    assert not any("AC9000" in b for b in bodies)
+
+
+@pytest.mark.full
+def test_spine_ring_rejoins_on_real_store():
+    from fastapi.testclient import TestClient
+    from api.main import create_app
+    require(DATA / "rings_found.parquet")
+    c = TestClient(create_app())
+    on = c.get("/ring/FR0077", params={"links": "on"}).json()
+    off = c.get("/ring/FR0077", params={"links": "off"}).json()
+    assert len(on["nodes"]) == 13 and any(e["kind"] == "link" for e in on["edges"])
+    assert len(off["stats"]["rings_links_off"]) >= 2 and not any(e["kind"] == "link" for e in off["edges"])
