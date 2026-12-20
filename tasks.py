@@ -56,8 +56,8 @@ def run_join() -> None:
 
 
 def run_eval() -> None:
-    from eval import attacker_table
-    attacker_table.main()
+    from eval import run
+    run.main()
 
 
 PIPELINE = [("data", run_data), ("features", run_features), ("rings", run_rings),
