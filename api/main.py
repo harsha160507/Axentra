@@ -45,7 +45,7 @@ def default_store() -> Store:
 def create_app(store=None) -> FastAPI:
     app = FastAPI(title="Axentra FIN06 API")
     store = store if store is not None else default_store()
-    cases = CaseBook()
+    cases = CaseBook(scrub=store.scrub)
     app.state.store, app.state.cases = store, cases
 
     def call(fn, *args, **kw):
@@ -76,14 +76,18 @@ def create_app(store=None) -> FastAPI:
 
     @app.get("/ring/{ring_id}")
     def ring(ring_id: str, view: str = "joined", links: str = "on", bank: str | None = None):
+        if bank is not None and bank not in ("A", "B"):
+            raise HTTPException(status_code=400, detail="bank must be A or B")
         return call(store.ring, ring_id, view, links, bank)
 
     @app.post("/case")
     def create_case(body: NewCase):
         """Flag the account and request a hold as `user` (the maker)."""
+        if not body.user.strip():
+            raise HTTPException(status_code=409, detail="user must not be blank")
         acc = call(store.account, body.token)
         codes = [r["code"] for r in acc["reasons"]]      # the 3-6 codes shown to the analyst
-        cid = cases.flag(body.token, acc["band"], codes)
+        cid = cases.flag(body.token, acc["band"], codes, bank=acc["bank"])
         return call(cases.request_hold, cid, body.user)
 
     @app.get("/case/{case_id}")
@@ -101,7 +105,7 @@ def create_app(store=None) -> FastAPI:
     @app.post("/case/{case_id}/reverse")
     def reverse(case_id: str, body: DecisionBody):
         case = call(cases.reverse, case_id, body.user, body.reason)
-        return {**case, "notice": cases.notices()[-1]}
+        return {**case, "notice": cases.notices()[-1], "ring_rescored": call(store.mark_reversed, case["token"])}
 
     @app.post("/case/{case_id}/uphold")
     def uphold(case_id: str, body: UserBody):
@@ -110,6 +114,11 @@ def create_app(store=None) -> FastAPI:
     @app.get("/notices")
     def notices():
         return cases.notices()
+
+    @app.get("/notices/filed")
+    def notices_filed():
+        """Reversal notices filed against each flagging bank's record (audit)."""
+        return cases.filed()
 
     @app.get("/dashboard")
     def dashboard():

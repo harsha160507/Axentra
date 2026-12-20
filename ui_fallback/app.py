@@ -110,7 +110,7 @@ with tab_q:
                 st.write(f"{'✔ fired' if c['fired'] else '✘ not seen'} **{c['check']}**: {c['detail']}")
             if st.button("Request hold (maker = analyst1)"):
                 cb = cases()
-                cid = cb.flag(tok, acc["band"], [r["code"] for r in acc["reasons"]])
+                cid = cb.flag(tok, acc["band"], [r["code"] for r in acc["reasons"]], bank=acc["bank"])
                 cb.request_hold(cid, "analyst1")
                 st.success(f"Case {cid} opened: hold requested. Approve it in the Cases tab.")
 
