@@ -139,3 +139,17 @@ def test_catch_before_first_inflow_is_counted_apart_not_zero_hours():
     med, n_timed, before = AT.catch_timing(o)
     assert (med, n_timed, before) == (72.0, 1, 1)
     assert list(AT.COLUMNS)[-3:] == ["n_timed", "caught_before_inflow", "unit"]
+
+
+def test_money_not_recovered_counts_ring_flow_only_and_cases_skip_idle_rings(small_world, small_scored):
+    from eval.baseline import baseline_scores
+    base = baseline_scores(small_world)
+    m = M.metric_table(small_world, small_scored.scores, small_world["rings"], base)
+    no_flow = {**small_world, "rings": small_world["rings"].drop(columns="txn_ids")}
+    m_all = M.metric_table(no_flow, small_scored.scores, no_flow["rings"], base)
+    v, v_all = m.set_index("metric").value, m_all.set_index("metric").value
+    assert v["money_not_recovered_per_1k"] < v_all["money_not_recovered_per_1k"]   # everyday spend left out
+    acc = small_world["accounts"]
+    idle = pd.DataFrame({"ring_id": ["IDLE"] * 2, "account_id": acc.loc[~acc.is_mule, "account_id"].head(2)})
+    with_idle = M.metric_table(small_world, small_scored.scores, small_world["rings"], base, rings_found=idle)
+    assert with_idle.attrs["detail"]["cases_after"] <= with_idle.attrs["detail"]["alerts_before"]

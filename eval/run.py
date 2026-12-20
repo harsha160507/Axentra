@@ -83,7 +83,7 @@ def summary_text(metrics: pd.DataFrame, cross: pd.DataFrame, attacker_md: str) -
               f"before it, counted apart); median money still reachable at catch (inflow - outflow of the ring) "
               f"Rs {d['money_reachable_at_catch_median']:,.0f}.",
               f"- Analyst load: {d['alerts_before']:,} account alerts -> {d['cases_after']:,} cases "
-              "(one per found ring + accounts outside rings), 12 min per review."]
+              "(one per found ring with an actioned member + actioned accounts outside rings), 12 min per review."]
     L += ["", "## Cross-bank table (B8.5)", "", "| row | ring detection | 95% interval | precision | "
           "honest accounts added | % customers disclosed |", "|---|---|---|---|---|---|"]
     cnt = cross.attrs.get("counts", {})

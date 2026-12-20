@@ -139,8 +139,11 @@ def metric_table(tables, scores, rings, baseline_scores, rings_found=None, k: in
     detail["rings_caught_before_inflow"] = int((h_all < 0).sum())
     add("time_to_catch_hours", float(hours.median()) if len(hours) else np.nan)
     ring_of = acc.set_index("account_id").ring_id
-    t_in = tx[tx.dst_account.isin(members)].assign(ring=lambda d: d.dst_account.map(ring_of))
-    t_out = tx[tx.src_account.isin(members)].assign(ring=lambda d: d.src_account.map(ring_of))
+    # ring flow only (rings.txn_ids): members' everyday income and spending are not mule money
+    flow_ids = set().union(*[set(x) for x in r.txn_ids.reindex(act).dropna()]) if "txn_ids" in r else None
+    rtx = tx if flow_ids is None else tx[tx.txn_id.isin(flow_ids)]
+    t_in = rtx[rtx.dst_account.isin(members)].assign(ring=lambda d: d.dst_account.map(ring_of))
+    t_out = rtx[rtx.src_account.isin(members)].assign(ring=lambda d: d.src_account.map(ring_of))
     t_out = t_out[t_out.dst_account.map(ring_of) != t_out.ring]          # leaves the ring
     t_in = t_in[t_in.src_account.map(ring_of) != t_in.ring]              # enters the ring
     stop = catch.fillna(end)
@@ -163,8 +166,10 @@ def metric_table(tables, scores, rings, baseline_scores, rings_found=None, k: in
     # analyst hours: one alert per actioned account before, one case per found ring after
     before = len(actioned)
     if rings_found is not None and len(rings_found):
+        # one case per found ring with a member actioned in the test months, plus actioned accounts in no ring
         in_ring = set(rings_found.account_id)
-        after = int(rings_found.ring_id.nunique()) + int((~pd.Index(actioned).isin(in_ring)).sum())
+        live = rings_found.loc[rings_found.account_id.isin(actioned), "ring_id"].nunique()
+        after = int(live) + int((~pd.Index(actioned).isin(in_ring)).sum())
     else:
         after = before
     add("analyst_hours_saved", (before - after) * MINUTES_PER_REVIEW / 60.0)
