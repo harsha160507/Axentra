@@ -240,3 +240,12 @@ def test_passport_withdrawn_on_material_flagged_inflow_only():
     w = P.withdrawals(passports, tx, scores, pd.Timestamp("2026-07-01"))
     assert list(w.merchant_id) == ["M2"]
     assert w.withdrawn_at.iloc[0] == pd.Timestamp("2026-05-20")
+
+
+@pytest.mark.p4
+def test_headline_says_when_the_join_matches_each_bank_alone():
+    curve = pd.DataFrame({"threshold": [0.9, 0.5], "pct_customers_disclosed": [4.7, 7.6],
+                          "ring_detection_rate": [0.9563, 0.9563], "false_positives_added": [0, 0]})
+    assert D.headline(curve, alone=0.9563).endswith("the same as each bank alone")
+    assert "+2.0 points over each bank alone (93.6%)" in D.headline(curve, alone=0.9363)
+    assert "each bank alone" not in D.headline(curve)

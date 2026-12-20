@@ -448,13 +448,13 @@ def main() -> None:
     RESULTS_DIR.mkdir(exist_ok=True)
     curve.to_csv(RESULTS_DIR / disclosure.CURVE_CSV, index=False)
     curve_off.to_csv(RESULTS_DIR / "disclosure_curve_passports_off.csv", index=False)
-    disclosure.plot(curve, RESULTS_DIR / disclosure.CURVE_PNG, alone=disclosure.alone_rate(ctx, accounts, rings),
-                    loose=curve_loose)
+    alone = disclosure.alone_rate(ctx, accounts, rings)
+    disclosure.plot(curve, RESULTS_DIR / disclosure.CURVE_PNG, alone=alone, loose=curve_loose)
     op = disclosure.operating_point(curve)
     js = score_with_context(ctx, float(op.threshold), passports)
     js.to_parquet(DATA_DIR / "joined_scores.parquet", index=False)
-    head = disclosure.headline(curve)
+    head = disclosure.headline(curve, alone)
     SUMMARY_PATH.write_text(summary_text(curve, curve_off, op, js, issued, withdrawn, accounts, rings, head,
-                                         curve_loose, disclosure.alone_rate(ctx, accounts, rings)),
+                                         curve_loose, alone),
                             encoding="utf-8")
     print(f"[join] {head} ({time.perf_counter() - t0:.0f}s)")

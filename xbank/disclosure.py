@@ -66,12 +66,21 @@ def operating_point(curve) -> pd.Series:
     return top.sort_values(["pct_customers_disclosed", "false_positives_added"]).iloc[0]
 
 
-def headline(curve) -> str:
-    """'we catch X% of rings while sharing Y% of customers' at the chosen operating point."""
+def headline(curve, alone: float | None = None) -> str:
+    """'we catch X% of rings while sharing Y% of customers' at the chosen operating point.
+
+    With `alone` (ring detection with no join) the sentence says whether the join beats each bank alone,
+    so a flat curve is never read as a gain from sharing.
+    """
     op = operating_point(curve)
-    return (f"we catch {100 * op.ring_detection_rate:.1f}% of rings while sharing "
-            f"{op.pct_customers_disclosed:.1f}% of customers (share threshold {op.threshold}, "
+    text = (f"we catch {100 * op.ring_detection_rate:.1f}% of rings while sharing "
+            f"{op.pct_customers_disclosed:.1f}% of customers (share threshold {op.threshold:g}, "
             f"{int(op.false_positives_added)} honest accounts added to freeze+ by the join)")
+    if alone is not None:
+        gain = 100 * (op.ring_detection_rate - alone)
+        text += (" - the same as each bank alone" if abs(gain) < 0.05
+                 else f" - {gain:+.1f} points over each bank alone ({100 * alone:.1f}%)")
+    return text
 
 
 def plot(curve, out_png, alone: float | None = None, loose=None) -> None:
