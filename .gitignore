@@ -21,3 +21,5 @@ __pycache__/
 
 # old solution drafts (local reference only)
 /*.docx
+
+/CLAUDE.md
