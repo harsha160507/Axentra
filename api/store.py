@@ -63,6 +63,7 @@ class Store:
         self._tables = tables
         self._animation = animation
         self._token_of: dict[str, str] | None = None
+        self._reversed: set[str] = set()     # tokens whose hold was reversed (B9)
 
     # ---- loading ----
 
@@ -93,9 +94,14 @@ class Store:
             self._token_of = dict(zip(s.account_id.astype(str), s.token.astype(str)))
         return self._token_of
 
-    def _scrub(self, text: str) -> str:
+    def scrub(self, text) -> str:
+        """Free text -> known account ids replaced by their tokens, any other AC id by "[account]"."""
+        if text is None:
+            return None
         tok = self._tok()
-        return ACCOUNT_ID.sub(lambda m: tok.get(m.group(0), "<account>"), str(text))
+        return ACCOUNT_ID.sub(lambda m: tok.get(m.group(0), "[account]"), str(text))
+
+    _scrub = scrub
 
     def _ring_of(self, links: str = "on") -> pd.Series:
         name = "rings_found" if links == "on" else "rings_found_links_off"
@@ -152,6 +158,7 @@ class Store:
             "score_alone": row.score_alone, "score_joined": row.score_joined,
             "xbank_ring_neighbours": row.xbank_ring_neighbours, "disclosed": row.disclosed,
             "ring_id": ring if isinstance(ring, str) else None,
+            "reversed": token in self._reversed,
             "features": self._features(aid),
             "reasons": [{"code": r.code, "strength": r.strength, "fired": r.fired,
                          "txn_ids": list(r.txn_ids), "text": self._scrub(r.text)} for r in rs.itertuples()],
@@ -183,6 +190,8 @@ class Store:
         alone scores; `joined` shows both banks with joined scores."""
         if view not in ("alone", "joined") or links not in ("on", "off"):
             raise ValueError("view must be alone|joined and links on|off")
+        if bank is not None and bank not in ("A", "B"):
+            raise ValueError("bank must be A or B")
         found = self._frame("rings_found")
         members = found.loc[found.ring_id == ring_id, "account_id"].tolist()
         if not members:
@@ -201,12 +210,16 @@ class Store:
                       "ring_links_off": off.get(n.account_id) if isinstance(off.get(n.account_id), str) else None}
                      for n in nodes.itertuples()]
         idset = set(ids)
-        flt = [("src", "in", ids), ("dst", "in", ids)]
-        money = self._filtered("money_edges", flt, lambda d: d.src.isin(idset) & d.dst.isin(idset))
-        edges = [{"source": tok[m.src], "target": tok[m.dst], "kind": "money", "type": "money",
+        edges: list[dict] = []
+        if not ids:          # e.g. view=alone for a bank with no member in this ring: empty graph
+            money = pd.DataFrame(columns=["src", "dst", "amount", "count"])
+        else:
+            flt = [("src", "in", ids), ("dst", "in", ids)]
+            money = self._filtered("money_edges", flt, lambda d: d.src.isin(idset) & d.dst.isin(idset))
+        edges += [{"source": tok[m.src], "target": tok[m.dst], "kind": "money", "type": "money",
                   "weight": m.amount, "evidence": [f"Rs {m.amount:,.0f} in {m.count} payments"]}
                  for m in money.itertuples()]
-        if links == "on":
+        if links == "on" and ids:
             flt = [("a", "in", ids), ("b", "in", ids)]
             ln = self._filtered("link_edges", flt, lambda d: d.a.isin(idset) & d.b.isin(idset))
             edges += [{"source": tok[e.a], "target": tok[e.b], "kind": "link", "type": e.type,
@@ -222,6 +235,27 @@ class Store:
         stats["accounts_in_no_ring_links_off"] = sum(1 for n in out_nodes if not n["ring_links_off"])
         return jsonable({"ring_id": ring_id, "view": view, "links": links, "bank": bank if view == "alone" else None,
                          "stats": stats, "nodes": out_nodes, "edges": edges})
+
+    def bank_of(self, token: str) -> str:
+        return str(self._row(token).bank)
+
+    def mark_reversed(self, token: str) -> dict:
+        """Record a reversed hold and rescore its ring.
+
+        Rescore = the ring's mean joined p_mule recomputed without the account (model not re-run)."""
+        row = self._row(token)
+        self._reversed.add(token)
+        ring_id = self._ring_of("on").get(row.account_id)
+        if not isinstance(ring_id, str):
+            return {"token": token, "ring_id": None, "mean_p_before": None, "mean_p_without": None}
+        found = self._frame("rings_found")
+        members = found.loc[found.ring_id == ring_id, "account_id"]
+        s = self._scores()
+        p = s[s.account_id.isin(members)].set_index("account_id").score_joined
+        rest = p.drop(row.account_id, errors="ignore")
+        return jsonable({"token": token, "ring_id": ring_id, "mean_p_before": p.mean(),
+                         "mean_p_without": rest.mean() if len(rest) else None, "size_without": len(rest),
+                         "note": "rescore = ring mean without the account, model not re-run"})
 
     def table(self, name: str) -> list[dict]:
         if name not in TABLE_FILES:
