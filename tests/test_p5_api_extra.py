@@ -104,3 +104,66 @@ def test_spine_ring_rejoins_on_real_store():
     off = c.get("/ring/FR0077", params={"links": "off"}).json()
     assert len(on["nodes"]) == 13 and any(e["kind"] == "link" for e in on["edges"])
     assert len(off["stats"]["rings_links_off"]) >= 2 and not any(e["kind"] == "link" for e in off["edges"])
+
+
+# ---- builder 2: regressions for the tester's faults ----
+
+def test_ring_bad_bank_400_and_empty_bank_view_is_empty_graph(client):
+    assert client.get("/ring/MR01", params={"view": "alone", "bank": "C"}).status_code == 400
+    from api.mock_data import mock_frames
+    from api.store import Store
+    frames = mock_frames()
+    frames["rings_found"] = frames["rings_found"].iloc[:2]        # ring MR01 = bank A pair only
+    st = Store("results", "data", frames=frames)
+    r = st.ring("MR01", "alone", "on", "B")
+    assert r["nodes"] == [] and r["edges"] == []
+    real = Store(DATA.parent / "results", DATA)                    # real parquet path: no filter on []
+    if (DATA / "rings_found.parquet").exists():
+        assert real.ring("FR0077", "alone", "on", "A")["edges"] == []
+
+
+def test_case_free_text_scrubbed(client):
+    tok = _top(client)["token"]
+    cid = client.post("/case", json={"token": tok, "user": "a1"}).json()["case_id"]
+    client.post(f"/case/{cid}/approve", json={"user": "a2"})
+    client.post(f"/case/{cid}/challenge", json={"note": "I paid AC900001 and AC123456"})
+    r = client.post(f"/case/{cid}/reverse", json={"user": "a3", "reason": "same as AC900002"})
+    bodies = r.text + client.get(f"/case/{cid}").text + client.get("/notices").text
+    assert "AC900001" not in bodies and "AC123456" not in bodies and "AC900002" not in bodies
+    assert "[account]" in client.get(f"/case/{cid}").json()["challenge_note"]
+    from api.cases import CaseBook
+    cb = CaseBook()
+    c2 = cb.flag("t" * 32, "freeze", [])
+    cb.request_hold(c2, "x"); cb.approve(c2, "y")
+    assert "AC" not in cb.challenge(c2, "AC000042 is my cousin")["challenge_note"]
+
+
+def test_maker_checker_normalises_and_refuses_blank_users(client):
+    from api.cases import CaseBook, CaseError
+    cb = CaseBook()
+    cid = cb.flag("t" * 32, "freeze", [])
+    with pytest.raises(CaseError):
+        cb.request_hold(cid, "   ")
+    cb.request_hold(cid, "alice")
+    for u in ("alice ", " ALICE", "", "  "):
+        with pytest.raises(CaseError):
+            cb.approve(cid, u)
+    tok = _top(client)["token"]
+    assert client.post("/case", json={"token": tok, "user": " "}).status_code == 409
+    cid2 = client.post("/case", json={"token": tok, "user": "bob"}).json()["case_id"]
+    assert client.post(f"/case/{cid2}/approve", json={"user": "Bob "}).status_code == 409
+
+
+def test_reversal_notice_banks_filing_and_rescore(client):
+    q = _top(client)
+    cid = client.post("/case", json={"token": q["token"], "user": "a1"}).json()["case_id"]
+    client.post(f"/case/{cid}/approve", json={"user": "a2"})
+    client.post(f"/case/{cid}/challenge", json={"note": "n"})
+    r = client.post(f"/case/{cid}/reverse", json={"user": "a3", "reason": "lookalike"}).json()
+    assert r["notice"]["from_bank"] == "A" and r["notice"]["to_bank"] == "B"
+    assert client.get("/notices/filed").json()["A"][-1]["case_id"] == cid
+    assert client.get("/dashboard").json()["reversals_filed_by_bank"]["A"] >= 1
+    rs = r["ring_rescored"]
+    assert rs["ring_id"] == q["ring_id"] and rs["size_without"] == 3
+    assert rs["mean_p_without"] == pytest.approx((0.87 + 0.95 + 0.86) / 3, abs=1e-6)
+    assert client.get(f"/account/{q['token']}").json()["reversed"] is True
