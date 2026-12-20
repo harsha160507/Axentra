@@ -171,7 +171,7 @@ function layouts(nodes, W, H) {
     const cw = W / keys.length;
     keys.forEach((k, gi) => {
       const g = groups[k], cx = cw * (gi + 0.5), cy = H / 2;
-      const R = Math.min(cw / 2 - 30, H / 2 - 50) * Math.min(1, Math.sqrt(g.length / 24) + 0.25);
+      const R = Math.min(cw / 2 - 48, H / 2 - 50) * Math.min(1, Math.sqrt(g.length / 24) + 0.25);
       g.forEach((n, j) => { const a = (2 * Math.PI * j) / g.length - Math.PI / 2; off[n.token] = { x: cx + R * Math.cos(a), y: cy + R * Math.sin(a) }; });
       clusters.push({ k: `${k} sees ${g.length}`, x: cx, y: cy, rx: R + 24, ry: R + 24 });
     });
@@ -217,24 +217,26 @@ async function loadRing(id) {
   const edges = [...Object.values(money), ...links];
   const maxW = Math.max(1, ...Object.values(money).map((e) => e.weight));
   ring.data = { d, L, edges, W, H };
+  const bankOf = Object.fromEntries(d.nodes.map((n) => [n.token, n.bank]));
   const s = d.stats;
   svg.innerHTML = `
     <g id="g-cl">${L.clusters.map((c) => `
       <ellipse class="cluster" cx="${c.x}" cy="${c.y}" rx="${c.rx}" ry="${c.ry}"/>
       <text class="cluster-lbl" x="${c.x}" y="${c.y - c.ry - 6}" text-anchor="middle">${esc(c.k)}</text>`).join("")}</g>
-    <g id="g-e">${edges.map((e, i) => `<line class="e ${e.kind === "money" ? "money" : "link"}" data-i="${i}" stroke="${edgeColor(e)}"
+    <g id="g-e">${edges.map((e, i) => `<line class="e ${e.kind === "money" ? "money" : "link"}${bankOf[e.source] !== bankOf[e.target] ? " cross" : ""}" data-i="${i}" stroke="${edgeColor(e)}"
         stroke-width="${e.kind === "money" ? 1.5 + 3 * e.weight / maxW : 1.4}"/>`).join("")}</g>
     <g id="g-n">${L.big ? d.nodes.map((n) => `
       <g class="node dot ${n.band}" data-t="${n.token}" tabindex="0" aria-label="Account ${short(n.token)}, Bank ${n.bank}">
         <circle r="${7 + 5 * n.p}" fill="${n.bank === "A" ? "var(--ink)" : "var(--blue)"}"/>
-        <text x="14" y="4">${short(n.token)} Bank ${n.bank}, p ${n.p.toFixed(2)}</text>
       </g>`).join("") : d.nodes.map((n) => `
       <g class="node ${n.band}" data-t="${n.token}" tabindex="0" aria-label="Account ${short(n.token)}">
         <rect class="card" x="${-NODE_W / 2}" y="${-NODE_H / 2}" width="${NODE_W}" height="${NODE_H}" rx="8"/>
         <rect class="edge" x="${-NODE_W / 2}" y="${-NODE_H / 2}" width="5" height="${NODE_H}" rx="2" fill="${n.band === "escalate" ? "var(--red)" : n.band === "freeze" ? "var(--amber)" : "var(--muted)"}"/>
         <text class="lbl" x="${-NODE_W / 2 + 13}" y="-3">${short(n.token)}</text>
         <text class="sub" x="${-NODE_W / 2 + 13}" y="12">Bank ${n.bank}, p ${n.p.toFixed(2)}</text>
-      </g>`).join("")}</g>`;
+      </g>`).join("")}</g>
+    <g id="g-tip" class="tip" visibility="hidden"><rect rx="6" height="40"/><text class="t1" y="17"></text><text class="t2" y="32"></text></g>`;
+  svg.classList.toggle("big", L.big);
   ring.pos = { ...(state.linksOn ? L.on : L.off) };
   draw();
   bindRing();
@@ -302,7 +304,7 @@ function setLinks(on, instant = false) {
   $$("#g-cl *").forEach((c) => (c.style.opacity = on ? 0 : 1));
   const nLinks = edges.filter((e) => e.kind !== "money").length;
   if (on) {
-    $("#r-verdict").innerHTML = `<b>One ring.</b> ${s.size} accounts${L.big ? " across both banks" : ""}, joined by ${nLinks} link edges: the traces one operator left behind.`;
+    $("#r-verdict").innerHTML = `<b>One ring.</b> ${s.size} accounts${L.big ? " across both banks" : ""}, joined by ${nLinks} link edges: the traces one operator left behind.${L.big ? ` The bold lines are the ${$$("#g-e line.link.cross").length} shared traces that cross the bank boundary. Point at any dot to see all of its ties.` : ""}`;
   } else if (L.big) {
     const sides = Object.entries(L.groups).map(([k, g]) => `${k} sees ${g.length}`).join(", ");
     $("#r-verdict").innerHTML = `<b>Each bank sees only its side.</b> ${sides} accounts. Switch link edges on to see the ${nLinks} shared traces that make it one ring.`;
@@ -326,6 +328,26 @@ function setLinks(on, instant = false) {
   ring.raf = requestAnimationFrame(step);
 }
 
+// one floating label, drawn above every dot and line, kept inside the canvas
+function tip(tok) {
+  const t = $("#g-tip"), { d, W, H, L } = ring.data;
+  if (!t) return;
+  const n = tok && L.big && d.nodes.find((x) => x.token === tok);
+  if (!n) { t.setAttribute("visibility", "hidden"); return; }
+  const p = ring.pos[tok];
+  $(".t1", t).textContent = `Account ${short(tok)}`;
+  $(".t2", t).textContent = `Bank ${n.bank}, score ${n.p.toFixed(2)}`;
+  t.setAttribute("visibility", "visible");
+  const w = Math.max($(".t1", t).getComputedTextLength(), $(".t2", t).getComputedTextLength()) + 20;
+  $("rect", t).setAttribute("width", w);
+  $$("text", t).forEach((x) => x.setAttribute("x", 10));
+  const r = 7 + 5 * n.p + 8;
+  let x = p.x + r;
+  if (x + w > W - 4) x = p.x - r - w;
+  const y = Math.max(4, Math.min(H - 44, p.y - 20));
+  t.setAttribute("transform", `translate(${x},${y})`);
+}
+
 function bindRing() {
   const { edges } = ring.data;
   const hot = (tok) => {
@@ -337,6 +359,7 @@ function bindRing() {
       l.classList.toggle("dim", !!tok && !on); l.classList.toggle("hot", !!on);
     });
     $$("#g-n .node").forEach((g) => g.classList.toggle("dim", !!tok && !tied.has(g.dataset.t)));
+    tip(tok);
     if (!tok) return;
     const mine = edges.filter((e) => (e.source === tok || e.target === tok) && (state.linksOn || e.kind === "money"));
     const count = {};
