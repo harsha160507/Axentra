@@ -79,7 +79,7 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 | P1 Generator + attacker | all | **Done** (19 Dec 22:32; rented-mules rework 20 Dec 01:02, gate p2 PASS, p1 50) | `test_p1_generator.py` | `results/p1_data_summary.md`: counts vs B1.1, rings per bucket/evasion, txns/account/month, **baseline AUC < 0.95** |
 | P2 Features, score, reasons | all | **Done** (19 Dec 23:54; regated 20 Dec 01:02 after the rented-mules fix, PASS 91/91 incl. p0+p1; p2 18) | `test_p2_score.py` | `results/p2_score_summary.md`: band counts, train AUC, top flag with its 3–6 reason codes and txn IDs |
 | P3 Edges, growth, Leiden | **link edges** | **Done** (20 Dec 02:07 gate PASS 116/116 incl. p0–p2; p3 25; approved 03:40 after a usage-limit pause) | `test_p3_rings.py` | `results/spine_demo.md`: one split_shared ring, links off (pairs) vs on (one ring), each link's type + evidence |
-| P4 Join, disclosure, passport | **disclosure curve** | Not started | `test_p4_xbank.py` | `results/disclosure_curve.png/.csv` + headline sentence; alone vs joined score counts |
+| P4 Join, disclosure, passport | **disclosure curve** | **Code done, reviewer approved** (20 Dec ~04:30; 18 p4 fast tests pass; full gate skipped, see Re-plan; P7 reruns everything) | `test_p4_xbank.py` | `results/disclosure_curve.png/.csv` + headline sentence; alone vs joined score counts |
 | P5 API + UI | demo | Not started | `test_p5_api.py` | `results/p5_api_smoke.md`: every endpoint's status + sample; maker-checker 409; UI demo path |
 | P6 Evaluation | **attacker table** | Not started | `test_p6_eval.py` | `metrics.csv`, `attacker_table.csv`, `crossbank_table.csv` with intervals; baseline gap |
 | P7 Freeze | all | Not started | `test_p7_p8_release.py` (p7) | `results/p7_clean_run.md`: `tasks.py all` from clean, timings; no stubs left |
@@ -129,9 +129,28 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 - Known weak spots (for P6 / the pitch): split_shared rejoins only when a cross-pair pair reaches 0.55 (victims + devices = 0.545, just under; victims pay different pairs 3–15 days apart vs the 7-day common_source window); small rings can be absorbed into larger communities with honest candidates; `sync_score` in `sync_scores.parquet` is the max over all candidates incl. money-edge partners (B3 says pairs with no money edge; the sync *links* do exclude them): fix before anything reads it.
 - **Open design questions (asked 20 Dec ~02:00, awaiting the user; recommendation in brackets):** sync_timing 0.8 barely fires [keep]; split_shared weights / 0.55 [keep, show in the attacker table]; common_exit extended to wallet ids and external bank-transfer payees [keep]; Leiden graph without weak links [accept]; ring score correlates 0.22 with size via forwarded share [keep formula, say so in the demo].
 
+### What P4 delivered (20 Dec)
+- `xbank/tokens.py`: `tokenize` (HMAC-SHA256 hex[:32]), `tokenize_many`, `join_key()` (env, hex or utf-8, >= 32 bytes, strict), `env_file_key()` (local `.env`, gitignored). `join.main` uses env → `.env` → one-off random key with a notice (so `tasks.py all` runs from a clean checkout).
+- `xbank/join.py`: `shared_payload` = exactly SHARED_FIELDS; (a) own accounts >= threshold with band, reason-code names, **tokenised** evidence refs (`ref:` + key, so merchant refs never show an account id), passport claim; (b) counterparty tokens on its cross-bank payments with no fields. `MatchingService` (no key) returns tokens both banks sent, columns `<field>_<bank>`; rejects any other field. `JoinContext` + `score_with_context(ctx, t, passports, min_strength)`; `joined_scores` wraps it. Output `data/joined_scores.parquet` (`account_id, bank, token, score_alone, score_joined, band_alone, band_joined, xbank_ring_neighbours, disclosed`), `data/passports.parquet`.
+- `xbank/disclosure.py`: `sweep` / `sweep_with_context`, `active_rings`, `alone_rate`, `operating_point` (least disclosure at the best detection; ties fewer FPs), `headline`, `plot` (joined, loose variant with FP labels, alone line, operating point).
+- `xbank/passport.py`: `eligible_merchants` (3 complete months before as_of with >= 5 payments/month and CV <= 0.5, repeat share >= p50 of merchants, KYC, flagged inflow < 5%), `issue`, `apply` (x0.4 on links whose evidence names the merchant, never drops), `withdrawals` (flagged inflow >= 5% since issue → first flagged payment date; repeat share < p25 of all merchant payees in the window → as_of).
+- **Result (full data):** headline "we catch 95.6% of rings while sharing 4.7% of customers (share threshold 0.9, 0 honest accounts added)". The strict curve is **flat at 95.6%** (= each bank alone, 241/252 active rings) from 4.7% to 19.5% disclosed, 0–5 honest accounts added. Loose variant: 98.0% at 10.4% disclosed but **+1,230 honest accounts frozen** (+290 at 7.6%, +2,426 at 19.5%). Passports: 555 of 1,200 issued at 1 May, 41 withdrawn by 30 Jun (28 flagged inflow, 13 repeat share); passports on vs off identical on the curve (no band changes; the summary says so). `tasks.py join` ≈ 60 s.
+- Build (main session as builder, then tester agent ∥ gate): first version (every cross-bank trace counted, money edge 0.5 alone) added 1,554 honest accounts for 102 mules at 0.3; "any flagged payment" left 7 passports, all withdrawn. Fixed by the two rules below; 7 regression tests. Tester (no blockers, 6 minor) → fixed: only ref-carrying link types (source/exit/fingerprint) count across banks; the service rejects non-hex tokens, unknown bands and raw refs; one retail (merchant_qr) population for p50/p25; withdrawal date = when the cumulative flagged share (incl. 90 days before issue) reaches 5%; summary states the passport has no band effect; tests for eligibility, passports end to end, cohort/sync not crossing (18 p4 fast tests).
+
+### Re-plan (decided 20 Dec 06:35, after the code freeze slipped)
+Why: the P4 gate (`tasks.py gate p4`, started 04:14) stalled in the features/reasons step of `tasks.py all` from 04:18 to 06:33 (about 9 min of CPU, then idle; laptop sleep or a hang) and never wrote a report; it was stopped. `data/` was partly rewritten by it (same seed, so consistent). Code freeze 06:30 has passed with P5 and P6 not started.
+
+| When | Main session | Parallel builder agent | Notes |
+|---|---|---|---|
+| now | P4 commit: reviewer's 3 fixes (headline says "same as each bank alone"; plot labels not clipped, strict-curve FP labels; numbers here) | | Evidence = 18 p4 fast tests + reviewer approval; **no full gate for P4** (15 min; P7 reruns everything) |
+| ~06:45–07:45 | **P6** (never cut): attacker table + cross-bank table (+ metrics/baseline gap if time) | **P5**: FastAPI endpoints (B10) on `Store.mock()` and real files, maker-checker 409, `tests/test_p5_api.py`; minimal **Streamlit** page in `ui_fallback/` (queue, ring view links off/on, disclosure curve). `pip install streamlit` first | P5 and P6 touch separate files (`api/`, `ui_fallback/` vs `eval/`). Only one process may regenerate `data/`: the P5 agent must not run `tasks.py data/all/gate` or p0/full tests |
+| ~07:45–08:30 | merge, targeted tests, one gate if time allows | | Agent loop shortened: one tester round per phase at most, targeted |
+| **08:30 hard stop** | P8: README with real numbers, 7-slide PPT, backup video | | Whatever state the build is in; cut list applies (React UI stays cut) |
+| 09:30 | P9: submit (problem ID FIN06) | | Do not use the last 30 min |
+
 ### What is next
-1. **P4 (Track D, planned 02:00–03:30, now starting ~03:45, ~1 h 45 m late)**: `xbank/tokens.py`, `join.py`, `disclosure.py`, `passport.py`; disclosure curve + headline sentence; `score_alone` + `score_joined` for all 40k.
-2. Then P6 on Track D; P5 after P4 (solo): **Streamlit fallback** (`ui_fallback/`), since it is past 3:30 AM.
+1. P4 commit (reviewer fixes), then P6 here and P5 in a parallel builder agent, per the Re-plan table.
+2. P6 cross-bank table can reuse `xbank.join.build_context` / `score_with_context` and `xbank.disclosure.active_rings`.
 3. P6 notes (user decision): the attacker table gets a row "without identity features (account age, shared fingerprint, cohort)", because fresh mules are young (median 43 d vs 882 d honest; before the rented-mules fix all mules were, identity-only LightGBM 0.879, now about 0.85). Report the gap either way.
 4. P3 / P4 / P6: filter `account_scores` to months 5-6 (or rebuild it from `scores` on test dates): 37.7% of strongest days fall in training months, where scores are in-sample.
 
@@ -148,6 +167,8 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
 | 05:30–06:30 | P7 clean `tasks.py all`, fixes | P7 demo run ×2 | **CP6** code freeze |
 | 06:30–08:30 | P8 README, numbers into slides | P8 PPT (7 slides), video | |
 | 08:30–09:30 | P9 submit | | 30 min spare |
+
+This original timeline is superseded from 06:35 by the Re-plan table under Progress.
 
 ### Phase details
 
@@ -223,6 +244,14 @@ Tests: `tests/test_pN_*.py`, marker `pN`; tests that need the full dataset also 
   - Growth nodes: `steady_history` = feature >= `STEADY_MIN = 0.5` (weekly CV <= 0.5) at the account's strongest test-month day; `payroll_regular` = feature == 1; passport False until P4. The stop rule stops 2.3% of rented and 0.9% of fresh members.
   - Leiden graph = money edges with share >= 5% (larger of the two ends' shares) + strong links only (the edges growth follows). With all weak links the full data collapsed into 18 blobs of up to 849 accounts. Communities of one account are dropped (an account alert, not a ring). Ring ids `FR0001...` in order of their smallest member id.
   - Outputs: `data/money_edges.parquet`, `link_edges.parquet`, `sync_scores.parquet`, `rings_found.parquet` (links on), `rings_found_links_off.parquet`, `ring_stats.parquet`, `results/spine_demo.md`.
+
+- P4 join / disclosure / passport contract (later phases rely on it):
+  - Joined rescoring does not re-run the model (trained with `xbank_ring_neighbours = 0`): noisy-OR `score_joined = 1 - (1 - score_alone) * prod(1 - strength(x, y) * v(y))` over cross-bank neighbours y; v = disclosed band midpoint (clear 0, monitor 0.45, freeze 0.725, escalate 0.925). A pair counts only with **both ends disclosed** and combined strength **>= 0.55** (P3 strong rule); a cross-bank money edge (>= 5% of x's flow, y's token matched) is one trace of 0.35. `score_joined >= score_alone` always. `xbank_ring_neighbours` = counted neighbours at freeze+. `features.parquet` is not rewritten.
+  - `pct_customers_disclosed` = accounts whose band crossed / all 40k (counterparty tokens carry no fields: 39,785 accounts have a cross-bank payment, so counting them would make disclosure ~100% at every threshold).
+  - Ring detection on the curve = B8.1 over planted rings active in months 5-6 (`last_active_ts >= 1 May`, 252), test-month scores. False positives added = honest accounts at freeze+ joined but not alone.
+  - Cross-bank link types: only common_source, common_exit, shared_fingerprint (their refs meet at the service); opening_cohort and sync_timing never cross. The service rejects tokens that are not 32 hex chars, bands outside the four, untokenised refs.
+  - Passport "receives from flagged accounts" = flagged payers' share of the merchant's retail (`merchant_qr`) inflow amount >= 5% (`FLAGGED_INFLOW_SHARE`), at issue (all history) and withdrawal (cumulative since issue, denominator includes the 90 days before issue; `withdrawn_at` = the payment that crosses 5%); p50 (issue) and p25 (withdraw) over merchants with retail payments; flagged = first scoring date at freeze/escalate (daily scores). Issued at 1 May; the joined score honours passports not withdrawn by 30 Jun (simplification of "forward only"). `passport_weight` feature stays 0.
+  - Results files: `results/disclosure_curve.csv` (passports on, the default), `disclosure_curve_passports_off.csv`, `disclosure_curve_loose.csv`, `disclosure_curve.png`, `p4_join_summary.md`.
 
 ## Commands
 - `python tasks.py check | data [--small] | features | rings | join | eval | all | api | gate pN | status`
