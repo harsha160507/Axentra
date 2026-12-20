@@ -1,0 +1,5 @@
+row,ring_detection_rate,lo,hi,precision,false_positives_added,pct_customers_disclosed
+bank_a_alone,0.974,0.9405,0.9888,0.7159,0,0.0
+bank_b_alone,0.9351,0.8846,0.9643,0.761,0,0.0
+joined_passports_off,0.9563,0.9235,0.9755,0.7355,0,4.71
+joined_passports_on,0.9563,0.9235,0.9755,0.7355,0,4.71

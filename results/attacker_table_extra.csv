@@ -1,0 +1,2 @@
+scenario,n_rings,kind,ring_detection_rate,lo,hi,detected,precision,time_to_catch_hours
+plain_without_identity_features,252,rate,0.9841269841269841,0.9599052086879377,0.9938104288194564,248,0.8617,83.4
