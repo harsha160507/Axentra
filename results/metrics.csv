@@ -4,8 +4,8 @@ ring_detection_rate,0.9563492063492064,0.9235402729859375,0.9754539754841473,>= 
 account_recall,0.899155722326454,0.8856471860826144,0.9112284401353353,>= 0.7,True
 false_positive_rate,0.054316403659992046,0.05207383547212576,0.05664977682176709,<= 0.01,False
 genuine_touched_per_10k,190.4256729876674,,,<= 20,False
-time_to_catch_hours,5.323333333333333,,,reported,
-money_not_recovered_per_1k,5237724.43775,,,reported,
+time_to_catch_hours,20.100555555555555,,,reported,
+money_not_recovered_per_1k,3004756.68775,,,reported,
 victims_still_paying,46.0,,,reported,
-analyst_hours_saved,303.8,,,reported,
+analyst_hours_saved,317.6,,,reported,
 baseline_gap,0.17857142857142858,,,> 0.0,True

@@ -27,7 +27,10 @@
    "hi": 0.9959432001704348,
    "detected": 249,
    "precision": 0.8189,
-   "time_to_catch_hours": 30.6,
+   "time_to_catch_hours": 65.0,
+   "n_timed": 70,
+   "caught_before_inflow": 40,
+   "unit": "rings",
    "timeline": [
     {
      "date": "2026-05-01",
@@ -104,7 +107,10 @@
    "hi": 0.9864806148319366,
    "detected": 245,
    "precision": 0.8096,
-   "time_to_catch_hours": 136.8,
+   "time_to_catch_hours": 210.4,
+   "n_timed": 65,
+   "caught_before_inflow": 41,
+   "unit": "rings",
    "timeline": [
     {
      "date": "2026-05-01",
@@ -181,7 +187,10 @@
    "hi": 0.9512031071491499,
    "detected": 233,
    "precision": 0.7976,
-   "time_to_catch_hours": 142.1,
+   "time_to_catch_hours": 409.6,
+   "n_timed": 53,
+   "caught_before_inflow": 41,
+   "unit": "rings",
    "timeline": [
     {
      "date": "2026-05-01",
@@ -258,7 +267,10 @@
    "hi": 0.9018180139379071,
    "detected": 218,
    "precision": 0.7361,
-   "time_to_catch_hours": 0.0,
+   "time_to_catch_hours": 350.8,
+   "n_timed": 38,
+   "caught_before_inflow": 41,
+   "unit": "rings",
    "timeline": [
     {
      "date": "2026-05-01",
@@ -337,7 +349,10 @@
    "hi": 0.9955656355394575,
    "detected": 122,
    "precision": 0.8189,
-   "time_to_catch_hours": 51.3,
+   "time_to_catch_hours": 71.2,
+   "n_timed": 50,
+   "caught_before_inflow": 10,
+   "unit": "rings",
    "timeline": [
     {
      "date": "2026-05-01",
@@ -414,7 +429,10 @@
    "hi": 0.9985864048960021,
    "detected": 124,
    "precision": 0.8189,
-   "time_to_catch_hours": 0.0,
+   "time_to_catch_hours": 57.8,
+   "n_timed": 20,
+   "caught_before_inflow": 30,
+   "unit": "rings",
    "timeline": [
     {
      "date": "2026-05-01",
@@ -492,6 +510,9 @@
    "detected": 3,
    "precision": 0.8189,
    "time_to_catch_hours": null,
+   "n_timed": 0,
+   "caught_before_inflow": 0,
+   "unit": "rings",
    "timeline": [
     {
      "date": "2026-05-01",
