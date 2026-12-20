@@ -55,10 +55,19 @@ def mock_frames() -> dict[str, pd.DataFrame]:
                            "mean_link_strength": 0.33, "ring_score": 0.67, "band": "freeze"}])
     features = pd.DataFrame({"account_id": IDS, "scoring_date": [day] * 6,
                              "pass_through_30d": [0.97, 0.95, 0.99, 0.9, 0.98, 0.2],
-                             "account_age_days": [40, 55, 1200, 30, 400, 900]})
+                             "account_age_days": [40, 55, 1200, 30, 400, 900],
+                             "repeat_counterparty_share": [0.0, 0.1, 0.0, 0.0, 0.1, 0.8],
+                             "steady_history": [0.0, 0.0, 0.0, 0.0, 0.0, 0.9],
+                             "payroll_regular": [0, 0, 0, 0, 0, 0],
+                             "business_like_flows": [0, 0, 0, 0, 0, 1]})
+    accounts = pd.DataFrame({"account_id": IDS, "type": ["individual"] * 5 + ["merchant"]})
+    passports = pd.DataFrame([{"merchant_id": "AC900006", "bank": "B", "token": "f" * 32,
+                               "claim": "steady_retail_merchant", "issued": pd.Timestamp("2026-05-01"),
+                               "withdrawn_at": pd.NaT, "withdraw_reason": None}])
     return {"joined_scores": scores, "account_scores": acc, "reasons": reasons,
             "counter_evidence": counter, "rings_found": rings, "rings_found_links_off": rings_off,
-            "money_edges": money, "link_edges": links, "ring_stats": stats, "features": features}
+            "money_edges": money, "link_edges": links, "ring_stats": stats, "features": features,
+            "accounts": accounts, "passports": passports}
 
 
 NOT_REASON = "COUNTER_EVIDENCE_CHECKED"

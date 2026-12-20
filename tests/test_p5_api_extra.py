@@ -167,3 +167,13 @@ def test_reversal_notice_banks_filing_and_rescore(client):
     assert rs["ring_id"] == q["ring_id"] and rs["size_without"] == 3
     assert rs["mean_p_without"] == pytest.approx((0.87 + 0.95 + 0.86) / 3, abs=1e-6)
     assert client.get(f"/account/{q['token']}").json()["reversed"] is True
+
+
+def test_lookalike_left_out_with_passport_and_counter_evidence(client):
+    r = client.get("/lookalike")
+    assert r.status_code == 200 and "AC9000" not in r.text
+    j = r.json()
+    assert j["band"] in ("clear", "monitor") and j["type"] == "merchant"
+    assert j["passport"]["active"] is True and j["passport"]["withdrawn_at"] is None
+    fired = {c["check"] for c in j["counter_evidence"] if c["fired"]}
+    assert {"repeat_counterparties", "steady_history", "passport"} <= fired

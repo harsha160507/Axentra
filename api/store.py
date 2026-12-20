@@ -47,10 +47,10 @@ def jsonable(v):
         return int(v)
     if isinstance(v, (np.floating, float)):
         return None if math.isnan(v) else round(float(v), 6)
-    if isinstance(v, (pd.Timestamp, datetime)):
-        return v.isoformat()
     if v is None or v is pd.NA or v is pd.NaT:
         return None
+    if isinstance(v, (pd.Timestamp, datetime)):
+        return v.isoformat()
     return v
 
 
@@ -235,6 +235,51 @@ class Store:
         stats["accounts_in_no_ring_links_off"] = sum(1 for n in out_nodes if not n["ring_links_off"])
         return jsonable({"ring_id": ring_id, "view": view, "links": links, "bank": bank if view == "alone" else None,
                          "stats": stats, "nodes": out_nodes, "edges": edges})
+
+    def lookalike(self) -> dict:
+        """The "left out" example (B11 #2): the merchant (one holding a passport if any) with the highest
+        joined score that is still clear/monitor, with its passport and counter-evidence computed from its features. Picked by
+        account type only (no ground truth)."""
+        acc = self._frame("accounts", ["account_id", "type"])
+        s = self._scores().merge(acc, on="account_id")
+        m = s[(s.type == "merchant") & s.band_joined.isin(("clear", "monitor"))]
+        if m.empty:
+            raise NotFound("no merchant left out")
+        try:
+            allpp = self._frame("passports")
+        except NotFound:
+            allpp = pd.DataFrame(columns=["merchant_id"])
+        m = m.assign(has_passport=m.account_id.isin(set(allpp.merchant_id)))
+        r = m.sort_values(["has_passport", "score_joined"], ascending=False).iloc[0]   # passported first
+        pp = allpp[allpp.merchant_id == r.account_id]
+        passport = None
+        if len(pp):
+            q = pp.iloc[0]
+            passport = {"claim": q.claim, "issued": q.issued, "withdrawn_at": q.withdrawn_at,
+                        "withdraw_reason": q.withdraw_reason, "active": pd.isna(q.withdrawn_at)}
+        f = self._features(r.account_id)
+        rep, steady = f.get("repeat_counterparty_share"), f.get("steady_history")
+        payroll, biz = f.get("payroll_regular"), f.get("business_like_flows")
+        checks = [
+            {"check": "repeat_counterparties", "fired": rep is not None and rep >= 0.5,
+             "detail": f"{(rep or 0):.0%} of activity with repeat counterparties (regular customers)"},
+            {"check": "steady_history", "fired": steady is not None and steady >= 0.5,
+             "detail": f"steady weekly takings (steady_history {(steady or 0):.2f}, fires at >= 0.5)"},
+            {"check": "retail_billing_pattern", "fired": bool(biz),
+             "detail": "business-like flows: many small retail receipts, few large outflows" if biz
+             else "no business-like flow pattern"},
+            {"check": "payroll_regular", "fired": bool(payroll),
+             "detail": "regular salary-like payments" if payroll else "no regular salary-like payments"},
+            {"check": "passport", "fired": bool(passport and passport["active"]),
+             "detail": ("merchant passport from its own bank, active: links through it weighted x0.4"
+                        if passport and passport["active"] else
+                        f"passport withdrawn ({passport['withdraw_reason']})" if passport else "no passport")},
+        ]
+        return jsonable({"token": r.token, "bank": r.bank, "type": "merchant", "band": r.band_joined,
+                         "score_alone": r.score_alone, "score_joined": r.score_joined,
+                         "passport": passport, "counter_evidence": checks,
+                         "why": "looks like a ring fragment (many payers, money moves on) but the checks "
+                                "below explain it as a shop, so it stays below freeze and out of the queue"})
 
     def bank_of(self, token: str) -> str:
         return str(self._row(token).bank)

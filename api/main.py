@@ -74,6 +74,11 @@ def create_app(store=None) -> FastAPI:
     def account(token: str):
         return call(store.account, token)
 
+    @app.get("/lookalike")
+    def lookalike():
+        """The honest merchant left out of the queue, with why (passport + counter-evidence)."""
+        return call(store.lookalike)
+
     @app.get("/ring/{ring_id}")
     def ring(ring_id: str, view: str = "joined", links: str = "on", bank: str | None = None):
         if bank is not None and bank not in ("A", "B"):
