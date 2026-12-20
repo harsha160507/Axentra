@@ -125,13 +125,18 @@ def metric_table(tables, scores, rings, baseline_scores, rings_found=None, k: in
     kf = int(top.reindex(legit).isin(("monitor",) + tuple(ACTION_BANDS)).sum())
     add("false_positive_rate", kf / len(legit), *wilson(kf, len(legit)))
     kg = int(top.reindex(legit).isin(ACTION_BANDS).sum())
+    honest_act = top.reindex(legit)[top.reindex(legit).isin(ACTION_BANDS)].index
+    arch = acc.set_index("account_id").archetype.reindex(honest_act).value_counts()
+    detail.update(honest_actioned=int(len(honest_act)), honest_actioned_by_archetype={k: int(n) for k, n in arch.items()})
     add("genuine_touched_per_10k", 1e4 * kg / len(legit))
 
     # time to catch + money still reachable then, rings that started in the test months
     r = rings.set_index("ring_id")
     first_in = pd.to_datetime(r.first_inflow_ts.reindex(act))
     new = catch.notna() & (first_in >= TEST_START)
-    hours = ((catch[new] - first_in[new]).dt.total_seconds() / 3600).clip(lower=0)
+    h_all = (catch[new] - first_in[new]).dt.total_seconds() / 3600
+    hours = h_all[h_all >= 0]                       # flagged before the first inflow: counted apart
+    detail["rings_caught_before_inflow"] = int((h_all < 0).sum())
     add("time_to_catch_hours", float(hours.median()) if len(hours) else np.nan)
     ring_of = acc.set_index("account_id").ring_id
     t_in = tx[tx.dst_account.isin(members)].assign(ring=lambda d: d.dst_account.map(ring_of))

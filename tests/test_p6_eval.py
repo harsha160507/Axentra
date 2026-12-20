@@ -130,3 +130,12 @@ def test_metric_table_on_small_world(small_world, small_scored):
     for k in ("precision_freeze", "ring_detection_rate", "account_recall", "false_positive_rate"):
         assert 0.0 <= v[k] <= 1.0
     assert -1.0 <= v["baseline_gap"] <= 1.0
+
+
+def test_catch_before_first_inflow_is_counted_apart_not_zero_hours():
+    o = pd.DataFrame({"ring_id": ["R1", "R2", "R3"], "detected": [True, True, False],
+                      "first_catch": pd.to_datetime(["2026-05-05", "2026-05-03", None]),
+                      "first_inflow_ts": pd.to_datetime(["2026-05-02 00:00", "2026-05-04 10:00", "2026-05-02 00:00"])})
+    med, n_timed, before = AT.catch_timing(o)
+    assert (med, n_timed, before) == (72.0, 1, 1)
+    assert list(AT.COLUMNS)[-3:] == ["n_timed", "caught_before_inflow", "unit"]

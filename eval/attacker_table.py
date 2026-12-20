@@ -21,7 +21,9 @@ import numpy as np
 import pandas as pd
 
 COLUMNS = ("scenario", "n_rings", "kind", "ring_detection_rate", "lo", "hi", "detected",
-           "precision", "time_to_catch_hours")
+           "precision", "time_to_catch_hours", "n_timed", "caught_before_inflow", "unit")
+RING_UNIT = "rings"
+HUB_UNIT = "hub accounts at freeze+ (lower is better)"
 CSV = "attacker_table.csv"
 FRAMES_JSON = "attacker_frames.json"     # precomputed slider frames for the UI
 EXTRA_CSV = "attacker_table_extra.csv"
@@ -84,24 +86,36 @@ def precision(world: dict, scores: pd.DataFrame) -> float:
     return float(mule.reindex(flagged).fillna(False).astype(bool).mean())
 
 
-def time_to_catch_hours(outcomes: pd.DataFrame) -> float:
-    """Median hours from first inflow to first catch, over detected rings that started in the test months."""
+def catch_timing(outcomes: pd.DataFrame) -> tuple[float, int, int]:
+    """(median hours first inflow -> first catch, rings timed, rings caught before their first inflow).
+
+    Over detected rings that started in the test months. A catch on scoring date d uses transactions
+    before d (midnight). Rings already at freeze+ before their first inflow (fresh members flagged on
+    identity traces) are counted apart, not clamped to 0 hours. Resolution = the eval-date spacing."""
     from core.links import TEST_START
     d = outcomes[outcomes.detected & (outcomes.first_inflow_ts >= TEST_START)]
     if d.empty:
-        return float("nan")
+        return float("nan"), 0, 0
     h = (d.first_catch - d.first_inflow_ts).dt.total_seconds() / 3600.0
-    return round(float(np.median(np.maximum(h, 0.0))), 1)
+    after = h[h >= 0]
+    med = round(float(np.median(after)), 1) if len(after) else float("nan")
+    return med, int(len(after)), int((h < 0).sum())
+
+
+def time_to_catch_hours(outcomes: pd.DataFrame) -> float:
+    """Median hours from first inflow to first catch (rings caught after their first inflow)."""
+    return catch_timing(outcomes)[0]
 
 
 def _row(scenario: str, outcomes: pd.DataFrame, prec: float, count_only: bool = False) -> dict:
     from eval.metrics import rate_or_count
     k, n = int(outcomes.detected.sum()), len(outcomes)
     r = {"kind": "count", "k": k, "n": n} if count_only else rate_or_count(k, n)
+    med, n_timed, before = catch_timing(outcomes)
     return {"scenario": scenario, "n_rings": n, "kind": r["kind"], "ring_detection_rate": r.get("rate", np.nan),
             "lo": r.get("lo", np.nan), "hi": r.get("hi", np.nan), "detected": k,
             "precision": round(prec, 4) if prec == prec else np.nan,
-            "time_to_catch_hours": time_to_catch_hours(outcomes)}
+            "time_to_catch_hours": med, "n_timed": n_timed, "caught_before_inflow": before, "unit": RING_UNIT}
 
 
 def active_eligible(world: dict, scenario: str) -> list:
@@ -121,7 +135,7 @@ def hub_row(scenario: str, tables: dict, bands: pd.Series) -> dict:
     r = rate_or_count(k, len(hubs))
     return {"scenario": scenario, "n_rings": len(hubs), "kind": r["kind"], "ring_detection_rate": r.get("rate", np.nan),
             "lo": r.get("lo", np.nan), "hi": r.get("hi", np.nan), "detected": k, "precision": np.nan,
-            "time_to_catch_hours": np.nan}
+            "time_to_catch_hours": np.nan, "n_timed": 0, "caught_before_inflow": 0, "unit": HUB_UNIT}
 
 
 def _strongest_bands(scores: pd.DataFrame) -> pd.Series:
@@ -185,17 +199,27 @@ def summary_text(table: pd.DataFrame) -> str:
             return f"{int(r['detected'])} of {int(r['n_rings'])} (count)"
         return (f"{100 * r['ring_detection_rate']:.1f}% [{100 * r['lo']:.1f}-{100 * r['hi']:.1f}] "
                 f"({int(r['detected'])}/{int(r['n_rings'])})")
+    step = int((EVAL_DATES[1] - EVAL_DATES[0]).days) if len(EVAL_DATES) > 1 else 0
     L = ["# P6: attacker table (B8.3)", "",
          f"Every world scored the same way: P2 model as trained, features on {len(EVAL_DATES)} dates "
-         "(every 4 days, 1 May-30 Jun). Units: rings eligible for the scenario and active in the test months. "
-         "Merchant-hub rows: lookalike merchant-hub accounts at freeze+ on the joined bands (lower is better).", "",
-         "| scenario | detection [95% Wilson] | precision | median hours to catch (rings starting May-Jun) |",
-         "|---|---|---|---|"]
+         f"(every {step} days, 1 May-30 Jun). Units: rings eligible for the scenario and active in the test months.", "",
+         "**The `plain` row is the reference for the other attacker rows, not the headline.** It is every planted "
+         "ring rebuilt with no evasion and scored on the eval dates above; the headline numbers (real data with its "
+         "mixed evasions, daily scores) are in the metric table: that is why plain shows a higher detection rate.", "",
+         "| scenario | unit | detection [95% Wilson] | precision | median hours to catch (n) | caught before first inflow |",
+         "|---|---|---|---|---|---|"]
     for r in table.to_dict("records") + list(table.attrs.get("extra_rows", [])):
         p = "" if r["precision"] != r["precision"] else f"{r['precision']:.3f}"
-        h = "" if r["time_to_catch_hours"] != r["time_to_catch_hours"] else f"{r['time_to_catch_hours']:.0f}"
-        L.append(f"| {r['scenario']} | {cell(r)} | {p} | {h} |")
-    L += ["", f"`{NO_IDENTITY_ROW}`: plain world with {', '.join(IDENTITY_FEATURES)} set to their median "
+        h = "" if r["time_to_catch_hours"] != r["time_to_catch_hours"] else f"{r['time_to_catch_hours']:.0f} ({r['n_timed']})"
+        b = "" if r["unit"] != RING_UNIT else str(r["caught_before_inflow"])
+        L.append(f"| {r['scenario']} | {r['unit']} | {cell(r)} | {p} | {h} | {b} |")
+    L += ["", f"- Time to catch: rings that started in May-Jun and were caught after their first inflow, in hours "
+          f"from the first inflow to the first eval date with a member at freeze+ (resolution {step} days, so "
+          f"values below ~{24 * step} h mean 'by the next eval date'). Rings already flagged before their first "
+          "inflow (fresh members flagged on identity traces) are counted in the last column, not as 0 hours.",
+          "- Merchant-hub rows count the 300 lookalike merchant-hub accounts put at freeze+ on the joined bands "
+          "(P4 operating point), passports off / on; lower is better. Passports change no band on this data (P4).",
+          f"- `{NO_IDENTITY_ROW}`: plain world with {', '.join(IDENTITY_FEATURES)} set to their median "
           "(ablation on the same model, not a retrain): how much detection rests on identity traces."]
     return "\n".join(L) + "\n"
 
